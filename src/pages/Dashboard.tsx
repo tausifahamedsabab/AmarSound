@@ -1,4 +1,5 @@
 import { ArrowRight, Mic, Volume2, Waves, Bot, Music2, ShieldCheck } from 'lucide-react';
+import SpotlightCard from '@/components/SpotlightCard';
 import type { PageId } from '@/types';
 
 type DashboardProps = {
@@ -50,7 +51,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
       </section>
 
       <section className="grid-3">
-        <div className="card">
+        <SpotlightCard className="card">
           <div className="card-header">
             <div className="card-icon"><Mic size={18} /></div>
             <div>
@@ -67,9 +68,9 @@ export function Dashboard({ onNavigate }: DashboardProps) {
           <button className="link-btn" onClick={() => onNavigate('audio-settings')}>
             Configure input <ArrowRight size={14} />
           </button>
-        </div>
+        </SpotlightCard>
 
-        <div className="card">
+        <SpotlightCard className="card">
           <div className="card-header">
             <div className="card-icon"><Volume2 size={18} /></div>
             <div>
@@ -86,9 +87,9 @@ export function Dashboard({ onNavigate }: DashboardProps) {
           <button className="link-btn" onClick={() => onNavigate('audio-settings')}>
             Configure output <ArrowRight size={14} />
           </button>
-        </div>
+        </SpotlightCard>
 
-        <div className="card">
+        <SpotlightCard className="card">
           <div className="card-header">
             <div className="card-icon"><Waves size={18} /></div>
             <div>
@@ -105,7 +106,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
           <button className="link-btn" onClick={() => onNavigate('voice-effects')}>
             Browse presets <ArrowRight size={14} />
           </button>
-        </div>
+        </SpotlightCard>
       </section>
 
       <section className="grid-2">
