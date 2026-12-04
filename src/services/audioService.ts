@@ -76,6 +76,18 @@ export async function soundboardRename(id: string, name: string) {
   return window.amarSound.soundboardRename(id, name);
 }
 
+export async function aiGetStatus() {
+  if (!window.amarSound) return { workerReady: false, onnxruntimeInstalled: false, availableProviders: [], enabled: false, bypass: true, lastError: 'Desktop bridge not available.' };
+  return window.amarSound.aiGetStatus();
+}
+export async function aiListModels() { if (!window.amarSound) return []; return window.amarSound.aiListModels(); }
+export async function aiImportModel() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.aiImportModel(); }
+export async function aiRemoveModel(id: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.aiRemoveModel(id); }
+export async function aiLoadModel(id: string, preferredProvider?: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.aiLoadModel(id, preferredProvider); }
+export async function aiUnloadModel() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.aiUnloadModel(); }
+export async function aiSetEnabled(enabled: boolean, bypass: boolean) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.aiSetEnabled(enabled, bypass); }
+export async function aiRunOfflineTest() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.aiRunOfflineTest(); }
+
 export async function getAppVersion(): Promise<string> {
   if (!window.amarSound) return 'dev (browser preview)';
   return window.amarSound.getAppVersion();

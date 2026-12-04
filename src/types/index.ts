@@ -45,8 +45,12 @@ export type AiVoiceModel = {
   name: string;
   quality: 'Light' | 'Standard' | 'High';
   size: string;
-  status: 'not-downloaded' | 'coming-soon';
+  status: 'not-downloaded' | 'coming-soon' | 'available' | 'missing';
   description: string;
+  license?: string;
+  source?: string;
+  path?: string;
+  localAvailable?: boolean;
 };
 
 export type AudioEngineStatus = {
@@ -103,6 +107,30 @@ export type SoundboardItem = {
   missing: boolean;
 };
 
+export type AiRuntimeStatus = {
+  workerReady: boolean;
+  onnxruntimeInstalled: boolean;
+  availableProviders: string[];
+  selectedProvider?: string;
+  loadedModelId?: string;
+  loadedModelName?: string;
+  lastError?: string;
+  lastLatencyMs?: number;
+  lastRtf?: number;
+  enabled: boolean;
+  bypass: boolean;
+};
+
+export type AiModelEntry = {
+  id: string;
+  name: string;
+  path: string;
+  license: string;
+  source: string;
+  sizeBytes?: number;
+  importedAt: string;
+};
+
 export interface AmarSoundApi {
   getAppVersion: () => Promise<string>;
   getPlatform: () => Promise<string>;
@@ -119,4 +147,12 @@ export interface AmarSoundApi {
   soundboardStopAll: () => Promise<AudioActionResult>;
   soundboardSetVolume: (masterVolume: number, options?: { soundVolume?: number; soundId?: string; routeToPrimary?: boolean; routeToMonitor?: boolean }) => Promise<AudioActionResult>;
   soundboardRename: (id: string, name: string) => Promise<{ ok: boolean; items?: SoundboardItem[]; error?: string }>;
+  aiGetStatus: () => Promise<AiRuntimeStatus>;
+  aiListModels: () => Promise<AiModelEntry[]>;
+  aiImportModel: () => Promise<{ ok: boolean; models?: AiModelEntry[]; error?: string }>;
+  aiRemoveModel: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  aiLoadModel: (id: string, preferredProvider?: string) => Promise<{ ok: boolean; error?: string; provider?: string; inputs?: any[]; outputs?: any[] }>;
+  aiUnloadModel: () => Promise<AudioActionResult>;
+  aiSetEnabled: (enabled: boolean, bypass: boolean) => Promise<AudioActionResult>;
+  aiRunOfflineTest: () => Promise<{ ok: boolean; error?: string; elapsedMs?: number; rtf?: number; provider?: string; outputWav?: string }>;
 }

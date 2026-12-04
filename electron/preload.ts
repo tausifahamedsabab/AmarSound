@@ -63,6 +63,14 @@ const amarSoundApi = {
   soundboardSetVolume: (masterVolume: number, options?: { soundVolume?: number; soundId?: string; routeToPrimary?: boolean; routeToMonitor?: boolean }) =>
     ipcRenderer.invoke('soundboard:setVolume', { masterVolume, ...options }),
   soundboardRename: (id: string, name: string) => ipcRenderer.invoke('soundboard:rename', { id, name }),
+  aiGetStatus: () => ipcRenderer.invoke('ai:getStatus'),
+  aiListModels: () => ipcRenderer.invoke('ai:listModels'),
+  aiImportModel: () => ipcRenderer.invoke('ai:importModel'),
+  aiRemoveModel: (id: string) => ipcRenderer.invoke('ai:removeModel', id),
+  aiLoadModel: (id: string, preferredProvider?: string) => ipcRenderer.invoke('ai:loadModel', { id, preferredProvider }),
+  aiUnloadModel: () => ipcRenderer.invoke('ai:unloadModel'),
+  aiSetEnabled: (enabled: boolean, bypass: boolean) => ipcRenderer.invoke('ai:setEnabled', { enabled, bypass }),
+  aiRunOfflineTest: () => ipcRenderer.invoke('ai:runOfflineTest'),
 };
 
 contextBridge.exposeInMainWorld('amarSound', amarSoundApi);
