@@ -310,6 +310,40 @@ function registerIpcHandlers(): void {
       return { ok: false, error: message };
     }
   });
+
+  ipcMain.handle('audio:setEffects', async (_evt, payload: any): Promise<AudioActionResult> => {
+    const num = (v: unknown, def: number, min: number, max: number) => {
+      const n = typeof v === 'number' && Number.isFinite(v) ? v : def;
+      return Math.min(max, Math.max(min, n));
+    };
+    const bool = (v: unknown, def: boolean) => (typeof v === 'boolean' ? v : def);
+    const settings = {
+      cmd: 'setEffects',
+      enabled: bool(payload?.enabled, false),
+      pitchSemitones: num(payload?.pitchSemitones, 0, -12, 12),
+      inputGainDb: num(payload?.inputGainDb, 0, -24, 24),
+      outputGainDb: num(payload?.outputGainDb, 0, -24, 24),
+      bassDb: num(payload?.bassDb, 0, -12, 12),
+      trebleDb: num(payload?.trebleDb, 0, -12, 12),
+      robotEnabled: bool(payload?.robotEnabled, false),
+      robotMix: num(payload?.robotMix, 0.8, 0, 1),
+      echoEnabled: bool(payload?.echoEnabled, false),
+      echoMix: num(payload?.echoMix, 0.25, 0, 1),
+      echoDelayMs: num(payload?.echoDelayMs, 220, 20, 800),
+      echoFeedback: num(payload?.echoFeedback, 0.25, 0, 0.85),
+      reverbEnabled: bool(payload?.reverbEnabled, false),
+      reverbMix: num(payload?.reverbMix, 0.2, 0, 1),
+    };
+    try {
+      await ensureEngine();
+      const resp = await sendEngineCommand(settings, 2000);
+      if (resp?.ok) return { ok: true };
+      return { ok: false, error: resp?.error || 'Failed to set effects.' };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: message };
+    }
+  });
 }
 
 function stopEngine(): void {

@@ -27,6 +27,23 @@ export type AudioActionResult = {
   error?: string;
 };
 
+export type AudioEffectsSettings = {
+  enabled: boolean;
+  pitchSemitones: number;
+  inputGainDb: number;
+  outputGainDb: number;
+  bassDb: number;
+  trebleDb: number;
+  robotEnabled: boolean;
+  robotMix: number;
+  echoEnabled: boolean;
+  echoMix: number;
+  echoDelayMs: number;
+  echoFeedback: number;
+  reverbEnabled: boolean;
+  reverbMix: number;
+};
+
 const amarSoundApi = {
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('app:getVersion'),
   getPlatform: (): Promise<string> => ipcRenderer.invoke('app:getPlatform'),
@@ -35,6 +52,8 @@ const amarSoundApi = {
   startAudioPassthrough: (inputDeviceId: string, outputDeviceId: string): Promise<AudioActionResult> =>
     ipcRenderer.invoke('audio:startPassthrough', { inputDeviceId, outputDeviceId }),
   stopAudioPassthrough: (): Promise<AudioActionResult> => ipcRenderer.invoke('audio:stopPassthrough'),
+  setAudioEffects: (settings: AudioEffectsSettings): Promise<AudioActionResult> =>
+    ipcRenderer.invoke('audio:setEffects', settings),
 };
 
 contextBridge.exposeInMainWorld('amarSound', amarSoundApi);

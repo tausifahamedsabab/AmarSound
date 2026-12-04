@@ -37,6 +37,11 @@ export async function stopAudioPassthrough(): Promise<AudioActionResult> {
   return window.amarSound.stopAudioPassthrough();
 }
 
+export async function setAudioEffects(settings: import('@/types').AudioEffectsSettings): Promise<AudioActionResult> {
+  if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' };
+  return window.amarSound.setAudioEffects(settings);
+}
+
 export async function getAppVersion(): Promise<string> {
   if (!window.amarSound) return 'dev (browser preview)';
   return window.amarSound.getAppVersion();

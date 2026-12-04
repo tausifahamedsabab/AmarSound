@@ -1,8 +1,7 @@
 // AmarSound native audio engine (Windows WASAPI)
-// Minimal real-device enumeration + microphone-to-output passthrough.
+// Real device enumeration + microphone passthrough + real-time DSP effects.
 // Protocol: JSON lines over stdin/stdout.
-// NOTE: This is a native sidecar engine (MinGW-built) used as a practical bridge.
-// The long-term architecture target remains a JUCE-based engine.
+// NOTE: Native sidecar engine (MinGW-built). Long-term target remains a JUCE-based engine.
 
 #define NOMINMAX
 #include <windows.h>
@@ -10,7 +9,9 @@
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -23,6 +24,8 @@
 #pragma comment(lib, "ole32.lib")
 
 namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
 
 std::mutex g_writeMu;
 
@@ -91,6 +94,53 @@ std::wstring utf8ToWide(const std::string& s) {
     return std::wstring(buf.data());
 }
 
+std::string jsonGetString(const std::string& src, const std::string& key) {
+    std::string needle = "\"" + key + "\"";
+    size_t pos = src.find(needle);
+    if (pos == std::string::npos) return "";
+    pos = src.find(':', pos + needle.size());
+    if (pos == std::string::npos) return "";
+    pos = src.find('"', pos + 1);
+    if (pos == std::string::npos) return "";
+    std::string out;
+    for (size_t i = pos + 1; i < src.size(); i++) {
+        char c = src[i];
+        if (c == '\\') {
+            if (i + 1 < src.size()) { out += src[i + 1]; i++; continue; }
+        }
+        if (c == '"') break;
+        out += c;
+    }
+    return out;
+}
+
+double jsonGetNumber(const std::string& src, const std::string& key, double fallback) {
+    std::string needle = "\"" + key + "\"";
+    size_t pos = src.find(needle);
+    if (pos == std::string::npos) return fallback;
+    pos = src.find(':', pos + needle.size());
+    if (pos == std::string::npos) return fallback;
+    size_t end = pos + 1;
+    while (end < src.size() && (src[end] == ' ' || src[end] == '\t')) end++;
+    size_t start = end;
+    while (end < src.size() && (std::isdigit((unsigned char)src[end]) || src[end] == '-' || src[end] == '+' || src[end] == '.' || src[end] == 'e' || src[end] == 'E')) end++;
+    if (end == start) return fallback;
+    try { return std::stod(src.substr(start, end - start)); } catch (...) { return fallback; }
+}
+
+bool jsonGetBool(const std::string& src, const std::string& key, bool fallback) {
+    std::string needle = "\"" + key + "\"";
+    size_t pos = src.find(needle);
+    if (pos == std::string::npos) return fallback;
+    pos = src.find(':', pos + needle.size());
+    if (pos == std::string::npos) return fallback;
+    size_t i = pos + 1;
+    while (i < src.size() && (src[i] == ' ' || src[i] == '\t')) i++;
+    if (src.compare(i, 4, "true") == 0) return true;
+    if (src.compare(i, 5, "false") == 0) return false;
+    return fallback;
+}
+
 struct DeviceInfo {
     std::string id;
     std::string name;
@@ -145,6 +195,189 @@ std::vector<DeviceInfo> listDevices(EDataFlow flow) {
     return devices;
 }
 
+struct DspParams {
+    std::atomic<bool> enabled{false};
+    std::atomic<float> pitchSemitones{0.0f}; // -12..+12
+    std::atomic<float> inputGainDb{0.0f};    // -24..+24
+    std::atomic<float> outputGainDb{0.0f};   // -24..+24
+    std::atomic<float> bassDb{0.0f};         // -12..+12
+    std::atomic<float> trebleDb{0.0f};       // -12..+12
+    std::atomic<bool> robotEnabled{false};
+    std::atomic<float> robotMix{0.8f};       // 0..1
+    std::atomic<bool> echoEnabled{false};
+    std::atomic<float> echoMix{0.25f};        // 0..1
+    std::atomic<float> echoDelayMs{220.0f};   // 20..800
+    std::atomic<float> echoFeedback{0.25f};   // 0..0.85
+    std::atomic<bool> reverbEnabled{false};
+    std::atomic<float> reverbMix{0.2f};      // 0..1
+};
+
+struct Biquad {
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    float z1 = 0, z2 = 0;
+    void reset() { z1 = z2 = 0; }
+    float process(float x) {
+        float y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+    void setLowShelf(float fs, float freq, float gainDb, float slope = 0.9f) {
+        float A = std::pow(10.0f, gainDb / 40.0f);
+        float w0 = 2.0f * kPi * freq / fs;
+        float cosw = std::cos(w0); float sinw = std::sin(w0);
+        float alpha = sinw / 2.0f * std::sqrt((A + 1.0f / A) * (1.0f / slope - 1.0f) + 2.0f);
+        float b0n =    A*((A+1) - (A-1)*cosw + 2*std::sqrt(A)*alpha);
+        float b1n =  2*A*((A-1) - (A+1)*cosw);
+        float b2n =    A*((A+1) - (A-1)*cosw - 2*std::sqrt(A)*alpha);
+        float a0n =        (A+1) + (A-1)*cosw + 2*std::sqrt(A)*alpha;
+        float a1n =   -2*((A-1) + (A+1)*cosw);
+        float a2n =        (A+1) + (A-1)*cosw - 2*std::sqrt(A)*alpha;
+        b0=b0n/a0n; b1=b1n/a0n; b2=b2n/a0n; a1=a1n/a0n; a2=a2n/a0n;
+    }
+    void setHighShelf(float fs, float freq, float gainDb, float slope = 0.9f) {
+        float A = std::pow(10.0f, gainDb / 40.0f);
+        float w0 = 2.0f * kPi * freq / fs;
+        float cosw = std::cos(w0); float sinw = std::sin(w0);
+        float alpha = sinw / 2.0f * std::sqrt((A + 1.0f / A) * (1.0f / slope - 1.0f) + 2.0f);
+        float b0n =    A*((A+1) + (A-1)*cosw + 2*std::sqrt(A)*alpha);
+        float b1n = -2*A*((A-1) + (A+1)*cosw);
+        float b2n =    A*((A+1) + (A-1)*cosw - 2*std::sqrt(A)*alpha);
+        float a0n =        (A+1) - (A-1)*cosw + 2*std::sqrt(A)*alpha;
+        float a1n =    2*((A-1) - (A+1)*cosw);
+        float a2n =        (A+1) - (A-1)*cosw - 2*std::sqrt(A)*alpha;
+        b0=b0n/a0n; b1=b1n/a0n; b2=b2n/a0n; a1=a1n/a0n; a2=a2n/a0n;
+    }
+};
+
+struct DelayLine {
+    std::vector<float> buf;
+    size_t write = 0;
+    void init(size_t samples) { buf.assign(std::max<size_t>(1, samples), 0.0f); write = 0; }
+    void clear() { std::fill(buf.begin(), buf.end(), 0.0f); write = 0; }
+    inline float readFrac(float delaySamples) const {
+        if (buf.empty()) return 0.0f;
+        float maxDelay = (float)buf.size() - 2.0f;
+        if (delaySamples < 0) delaySamples = 0;
+        if (delaySamples > maxDelay) delaySamples = maxDelay;
+        float readPos = (float)write - delaySamples;
+        while (readPos < 0) readPos += (float)buf.size();
+        size_t i0 = (size_t)readPos % buf.size();
+        size_t i1 = (i0 + 1) % buf.size();
+        float frac = readPos - std::floor(readPos);
+        return buf[i0] + (buf[i1] - buf[i0]) * frac;
+    }
+    inline void push(float v) { if (!buf.empty()) { buf[write] = v; write = (write + 1) % buf.size(); } }
+};
+
+struct Comb {
+    DelayLine dl; float feedback = 0.7f; float damp = 0.2f; float filterStore = 0.0f;
+    void init(size_t n) { dl.init(n); filterStore = 0; }
+    float process(float input) {
+        float y = dl.readFrac((float)dl.buf.size() - 2.0f);
+        filterStore = y * (1.0f - damp) + filterStore * damp;
+        dl.push(input + filterStore * feedback);
+        return y;
+    }
+};
+
+struct Allpass {
+    DelayLine dl; float feedback = 0.5f;
+    void init(size_t n) { dl.init(n); }
+    float process(float input) {
+        float bufout = dl.readFrac((float)dl.buf.size() - 2.0f);
+        float y = -input + bufout;
+        dl.push(input + bufout * feedback);
+        return y;
+    }
+};
+
+struct Reverb {
+    Comb combs[4];
+    Allpass allpasses[2];
+    bool ready = false;
+    void init(float fs) {
+        const int combSizes[4] = {1116,1188,1277,1356};
+        const int apSizes[2] = {556,441};
+        for (int i=0;i<4;i++) combs[i].init((size_t)std::max(1, (int)(combSizes[i] * fs / 44100.0f)));
+        for (int i=0;i<2;i++) { allpasses[i].init((size_t)std::max(1, (int)(apSizes[i] * fs / 44100.0f))); allpasses[i].feedback = 0.5f; }
+        ready = true;
+    }
+    float process(float x) {
+        if (!ready) return x;
+        float s = 0;
+        for (int i=0;i<4;i++) s += combs[i].process(x);
+        s *= 0.25f;
+        for (int i=0;i<2;i++) s = allpasses[i].process(s);
+        return s;
+    }
+};
+
+struct PitchShifter {
+    // Simple dual-grain delay-line pitch shifter (real DSP, basic quality).
+    DelayLine dl;
+    float phase = 0.0f; // 0..1
+    bool ready = false;
+    void init(float fs) { dl.init((size_t)std::max<size_t>(2048, (size_t)(fs * 0.1f))); phase = 0.0f; ready = true; }
+    float process(float input, float semitones, float fs) {
+        if (!ready) return input;
+        dl.push(input);
+        float ratio = std::pow(2.0f, semitones / 12.0f);
+        if (std::abs(ratio - 1.0f) < 0.001f) return input;
+        float window = 0.04f * fs; // 40ms grains
+        float step = (1.0f - ratio) / window; // phase increment
+        phase += step;
+        if (phase >= 1.0f) phase -= 1.0f;
+        if (phase < 0.0f) phase += 1.0f;
+        auto grain = [&](float ph) {
+            float d = ph * window;
+            float s = dl.readFrac(d);
+            float g = 0.5f - 0.5f * std::cos(2.0f * kPi * ph); // Hann
+            return s * g;
+        };
+        float p2 = phase + 0.5f; if (p2 >= 1.0f) p2 -= 1.0f;
+        return grain(phase) + grain(p2);
+    }
+};
+
+struct ChannelDsp {
+    Biquad bass;
+    Biquad treble;
+    DelayLine echo;
+    Reverb reverb;
+    PitchShifter pitch;
+    float robotPhase = 0.0f;
+    void init(float fs) {
+        bass.reset(); treble.reset();
+        bass.setLowShelf(fs, 120.0f, 0.0f);
+        treble.setHighShelf(fs, 6000.0f, 0.0f);
+        echo.init((size_t)std::max<size_t>(1, (size_t)(fs * 1.2f))); // up to 1.2s
+        reverb.init(fs);
+        pitch.init(fs);
+        robotPhase = 0.0f;
+    }
+};
+
+struct DspState {
+    std::vector<ChannelDsp> ch;
+    float fs = 48000.0f;
+    bool ready = false;
+    // smoothed params
+    float sInputGain = 1.0f, sOutputGain = 1.0f, sBassDb = 0, sTrebleDb = 0;
+    float sEchoMix = 0, sEchoDelaySamples = 0, sEchoFeedback = 0;
+    float sReverbMix = 0, sRobotMix = 0, sPitch = 0;
+    void init(int channels, float sampleRate) {
+        fs = sampleRate;
+        ch.assign(std::max(1, channels), ChannelDsp{});
+        for (auto &c : ch) c.init(fs);
+        ready = true;
+    }
+};
+
+inline float dbToLin(float db) { return std::pow(10.0f, db / 20.0f); }
+inline float clampf(float v, float lo, float hi) { return std::max(lo, std::min(hi, v)); }
+inline float smooth(float current, float target, float coeff) { return current + (target - current) * coeff; }
+
 struct AudioEngine {
     std::atomic<bool> running{false};
     std::atomic<bool> stopRequested{false};
@@ -155,6 +388,7 @@ struct AudioEngine {
     std::string lastError;
     std::atomic<float> inputLevel{0.0f};
     std::atomic<float> outputLevel{0.0f};
+    DspParams dsp;
 
     void stop() {
         stopRequested.store(true);
@@ -167,32 +401,11 @@ struct AudioEngine {
 };
 
 AudioEngine g_engine;
-
-float computePeak(const BYTE* data, UINT32 frames, const WAVEFORMATEX* fmt) {
-    if (!data || !fmt || frames == 0) return 0.0f;
+float computePeakFloat(const std::vector<float>& data, int channels) {
     float peak = 0.0f;
-    if (fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT || (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && fmt->wBitsPerSample == 32)) {
-        const float* samples = reinterpret_cast<const float*>(data);
-        UINT32 count = frames * fmt->nChannels;
-        for (UINT32 i = 0; i < count; i++) {
-            float v = samples[i];
-            if (v < 0) v = -v;
-            if (v > peak) peak = v;
-        }
-        if (peak > 1.0f) peak = 1.0f;
-        return peak;
-    }
-    if (fmt->wBitsPerSample == 16) {
-        const int16_t* samples = reinterpret_cast<const int16_t*>(data);
-        UINT32 count = frames * fmt->nChannels;
-        for (UINT32 i = 0; i < count; i++) {
-            float v = static_cast<float>(samples[i] < 0 ? -samples[i] : samples[i]) / 32768.0f;
-            if (v > peak) peak = v;
-        }
-        return peak;
-    }
-    // Fallback: unknown format, don't fake levels
-    return 0.0f;
+    for (float v : data) { float a = std::abs(v); if (a > peak) peak = a; }
+    if (peak > 1.0f) peak = 1.0f;
+    return peak;
 }
 
 void passthroughLoop(std::string inputId, std::string outputId) {
@@ -208,13 +421,10 @@ void passthroughLoop(std::string inputId, std::string outputId) {
     IAudioRenderClient* render = nullptr;
     WAVEFORMATEX* inFmt = nullptr;
     WAVEFORMATEX* outFmt = nullptr;
-    HANDLE hEvent = nullptr;
+    DspState dsp;
 
     auto fail = [&](const std::string& msg) {
-        {
-            std::lock_guard<std::mutex> lock(g_engine.mu);
-            g_engine.lastError = msg;
-        }
+        { std::lock_guard<std::mutex> lock(g_engine.mu); g_engine.lastError = msg; }
         emit(std::string("{\"type\":\"error\",\"message\":\"") + jsonEscape(msg) + "\"}");
         emit(std::string("{\"type\":\"status\",\"running\":false,\"message\":\"") + jsonEscape(msg) + "\"}");
     };
@@ -241,10 +451,10 @@ void passthroughLoop(std::string inputId, std::string outputId) {
     hr = outClient->GetMixFormat(&outFmt);
     if (FAILED(hr) || !outFmt) { fail("Failed to read output mix format."); goto cleanup; }
 
-    // For this milestone we require matching formats for safe, simple passthrough.
+    // Require matching formats for safe passthrough + DSP in this milestone.
     if (inFmt->wFormatTag != outFmt->wFormatTag || inFmt->nChannels != outFmt->nChannels ||
         inFmt->nSamplesPerSec != outFmt->nSamplesPerSec || inFmt->wBitsPerSample != outFmt->wBitsPerSample) {
-        fail("Input/output device formats differ (sample rate/channels/format). Matching-format passthrough only in this milestone. Choose devices with matching defaults or set them to the same format in Windows Sound settings.");
+        fail("Input/output device formats differ (sample rate/channels/format). Matching-format processing only in this milestone. Set both devices to the same default format in Windows Sound settings.");
         goto cleanup;
     }
 
@@ -271,16 +481,18 @@ void passthroughLoop(std::string inputId, std::string outputId) {
         }
     }
 
+    dsp.init((int)inFmt->nChannels, (float)inFmt->nSamplesPerSec);
+
     hr = inClient->Start();
     if (FAILED(hr)) { fail("Failed to start microphone capture."); goto cleanup; }
     hr = outClient->Start();
     if (FAILED(hr)) { inClient->Stop(); fail("Failed to start output playback."); goto cleanup; }
 
     g_engine.running.store(true);
-    emit("{\"type\":\"status\",\"running\":true,\"message\":\"Passthrough active (native WASAPI engine).\"}");
+    emit("{\"type\":\"status\",\"running\":true,\"message\":\"Audio processing active (native WASAPI DSP engine).\"}");
 
     while (!g_engine.stopRequested.load()) {
-        Sleep(5); // pacing; no busy spin
+        Sleep(4);
 
         UINT32 packetFrames = 0;
         hr = capture->GetNextPacketSize(&packetFrames);
@@ -293,42 +505,155 @@ void passthroughLoop(std::string inputId, std::string outputId) {
             hr = capture->GetBuffer(&inBuf, &framesAvailable, &flags, nullptr, nullptr);
             if (FAILED(hr)) { fail("Failed to read input buffer (device may have disconnected)."); goto stop_streams; }
 
-            float inPeak = (flags & AUDCLNT_BUFFERFLAGS_SILENT) ? 0.0f : computePeak(inBuf, framesAvailable, inFmt);
-            g_engine.inputLevel.store(inPeak);
-
             UINT32 outPadding = 0;
-            HRESULT hrPad = outClient->GetCurrentPadding(&outPadding);
-            if (FAILED(hrPad)) { capture->ReleaseBuffer(framesAvailable); fail("Output device error (device may have disconnected)."); goto stop_streams; }
-
+            if (FAILED(outClient->GetCurrentPadding(&outPadding))) { capture->ReleaseBuffer(framesAvailable); fail("Output device error (device may have disconnected)."); goto stop_streams; }
             UINT32 outBufferFrames = 0;
             outClient->GetBufferSize(&outBufferFrames);
             UINT32 availableOut = (outBufferFrames > outPadding) ? (outBufferFrames - outPadding) : 0;
             UINT32 framesToWrite = framesAvailable < availableOut ? framesAvailable : availableOut;
 
             BYTE* outBuf = nullptr;
-            if (framesToWrite > 0) {
-                hr = render->GetBuffer(framesToWrite, &outBuf);
-                if (FAILED(hr) || !outBuf) {
-                    capture->ReleaseBuffer(framesAvailable);
-                    fail("Failed to access output buffer (device may have disconnected).");
-                    goto stop_streams;
-                }
+            if (framesToWrite > 0 && SUCCEEDED(render->GetBuffer(framesToWrite, &outBuf)) && outBuf) {
+                const int channels = (int)inFmt->nChannels;
+                const UINT32 samples = framesToWrite * channels;
+                const bool isFloat = (inFmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) || (inFmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && inFmt->wBitsPerSample == 32);
+                const bool is16 = (inFmt->wBitsPerSample == 16);
+
+                // Read input into float scratch
+                static thread_local std::vector<float> scratch;
+                if (scratch.size() < samples) scratch.resize(samples);
                 if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
-                    std::memset(outBuf, 0, framesToWrite * outFmt->nBlockAlign);
-                    render->ReleaseBuffer(framesToWrite, AUDCLNT_BUFFERFLAGS_SILENT);
-                    g_engine.outputLevel.store(0.0f);
+                    std::fill(scratch.begin(), scratch.begin() + samples, 0.0f);
+                } else if (isFloat) {
+                    const float* src = reinterpret_cast<const float*>(inBuf);
+                    for (UINT32 i = 0; i < samples; i++) scratch[i] = src[i];
+                } else if (is16) {
+                    const int16_t* src = reinterpret_cast<const int16_t*>(inBuf);
+                    for (UINT32 i = 0; i < samples; i++) scratch[i] = (float)src[i] / 32768.0f;
                 } else {
-                    std::memcpy(outBuf, inBuf, framesToWrite * outFmt->nBlockAlign);
-                    render->ReleaseBuffer(framesToWrite, 0);
-                    g_engine.outputLevel.store(computePeak(outBuf, framesToWrite, outFmt));
+                    std::fill(scratch.begin(), scratch.begin() + samples, 0.0f);
                 }
-                // If framesToWrite < framesAvailable, remaining frames are dropped (simple overflow guard).
+
+                float inPeak = 0.0f;
+                for (UINT32 i = 0; i < samples; i++) { float a = std::abs(scratch[i]); if (a > inPeak) inPeak = a; }
+                g_engine.inputLevel.store(clampf(inPeak, 0.0f, 1.0f));
+
+                // DSP params (atomic snapshot)
+                const bool enabled = g_engine.dsp.enabled.load();
+                const float targetPitch = clampf(g_engine.dsp.pitchSemitones.load(), -12.0f, 12.0f);
+                const float targetInGain = dbToLin(clampf(g_engine.dsp.inputGainDb.load(), -24.0f, 24.0f));
+                const float targetOutGain = dbToLin(clampf(g_engine.dsp.outputGainDb.load(), -24.0f, 24.0f));
+                const float targetBass = clampf(g_engine.dsp.bassDb.load(), -12.0f, 12.0f);
+                const float targetTreble = clampf(g_engine.dsp.trebleDb.load(), -12.0f, 12.0f);
+                const bool robotOn = g_engine.dsp.robotEnabled.load();
+                const float targetRobotMix = clampf(g_engine.dsp.robotMix.load(), 0.0f, 1.0f);
+                const bool echoOn = g_engine.dsp.echoEnabled.load();
+                const float targetEchoMix = clampf(g_engine.dsp.echoMix.load(), 0.0f, 1.0f);
+                const float targetEchoDelay = clampf(g_engine.dsp.echoDelayMs.load(), 20.0f, 800.0f) * dsp.fs / 1000.0f;
+                const float targetEchoFb = clampf(g_engine.dsp.echoFeedback.load(), 0.0f, 0.85f);
+                const bool reverbOn = g_engine.dsp.reverbEnabled.load();
+                const float targetReverbMix = clampf(g_engine.dsp.reverbMix.load(), 0.0f, 1.0f);
+
+                // smoothing coeff (per block)
+                const float sm = 0.08f;
+                dsp.sPitch = smooth(dsp.sPitch, enabled ? targetPitch : 0.0f, sm);
+                dsp.sInputGain = smooth(dsp.sInputGain, enabled ? targetInGain : 1.0f, sm);
+                dsp.sOutputGain = smooth(dsp.sOutputGain, enabled ? targetOutGain : 1.0f, sm);
+                dsp.sBassDb = smooth(dsp.sBassDb, enabled ? targetBass : 0.0f, sm);
+                dsp.sTrebleDb = smooth(dsp.sTrebleDb, enabled ? targetTreble : 0.0f, sm);
+                dsp.sRobotMix = smooth(dsp.sRobotMix, (enabled && robotOn) ? targetRobotMix : 0.0f, sm);
+                dsp.sEchoMix = smooth(dsp.sEchoMix, (enabled && echoOn) ? targetEchoMix : 0.0f, sm);
+                dsp.sEchoDelaySamples = smooth(dsp.sEchoDelaySamples, targetEchoDelay, sm);
+                dsp.sEchoFeedback = smooth(dsp.sEchoFeedback, (enabled && echoOn) ? targetEchoFb : 0.0f, sm);
+                dsp.sReverbMix = smooth(dsp.sReverbMix, (enabled && reverbOn) ? targetReverbMix : 0.0f, sm);
+
+                // update filter coeffs per block (not per sample)
+                for (auto &c : dsp.ch) {
+                    c.bass.setLowShelf(dsp.fs, 120.0f, dsp.sBassDb);
+                    c.treble.setHighShelf(dsp.fs, 6000.0f, dsp.sTrebleDb);
+                }
+
+                float outPeak = 0.0f;
+                for (UINT32 frame = 0; frame < framesToWrite; frame++) {
+                    for (int ch = 0; ch < channels; ch++) {
+                        size_t idx = (size_t)frame * channels + ch;
+                        float x = scratch[idx] * dsp.sInputGain;
+
+                        // pitch (simple)
+                        if (enabled && std::abs(dsp.sPitch) > 0.01f) {
+                            x = dsp.ch[ch].pitch.process(x, dsp.sPitch, dsp.fs);
+                        } else {
+                            // keep pitch buffer warm for smooth engagement
+                            dsp.ch[ch].pitch.process(x, 0.0f, dsp.fs);
+                        }
+
+                        // EQ
+                        if (enabled) {
+                            x = dsp.ch[ch].bass.process(x);
+                            x = dsp.ch[ch].treble.process(x);
+                        }
+
+                        // robot (ring mod)
+                        if (enabled && robotOn) {
+                            float mod = std::sin(2.0f * kPi * dsp.ch[ch].robotPhase);
+                            dsp.ch[ch].robotPhase += 80.0f / dsp.fs; // 80 Hz modulator
+                            if (dsp.ch[ch].robotPhase > 1.0f) dsp.ch[ch].robotPhase -= 1.0f;
+                            float robot = x * mod;
+                            x = x * (1.0f - dsp.sRobotMix) + robot * dsp.sRobotMix;
+                        }
+
+                        // echo
+                        if (enabled && echoOn) {
+                            float delayed = dsp.ch[ch].echo.readFrac(dsp.sEchoDelaySamples);
+                            float echoSig = delayed;
+                            dsp.ch[ch].echo.push(x + delayed * dsp.sEchoFeedback);
+                            x = x * (1.0f - dsp.sEchoMix) + echoSig * dsp.sEchoMix;
+                        } else {
+                            // keep delay line cleanly decaying
+                            float delayed = dsp.ch[ch].echo.readFrac(dsp.sEchoDelaySamples);
+                            dsp.ch[ch].echo.push(x + delayed * 0.0f);
+                            (void)delayed;
+                        }
+
+                        // reverb
+                        if (enabled && reverbOn) {
+                            float wet = dsp.ch[ch].reverb.process(x);
+                            x = x * (1.0f - dsp.sReverbMix) + wet * dsp.sReverbMix;
+                        } else {
+                            // feed reverb with dry to avoid pop on enable? keep stable by processing
+                            dsp.ch[ch].reverb.process(x);
+                        }
+
+                        // output gain + safety clip
+                        x *= dsp.sOutputGain;
+                        x = clampf(x, -1.0f, 1.0f);
+                        scratch[idx] = x;
+                        float a = std::abs(x);
+                        if (a > outPeak) outPeak = a;
+                    }
+                }
+
+                // write output
+                if (isFloat) {
+                    float* dst = reinterpret_cast<float*>(outBuf);
+                    for (UINT32 i = 0; i < samples; i++) dst[i] = scratch[i];
+                } else if (is16) {
+                    int16_t* dst = reinterpret_cast<int16_t*>(outBuf);
+                    for (UINT32 i = 0; i < samples; i++) {
+                        float v = clampf(scratch[i], -1.0f, 1.0f);
+                        dst[i] = (int16_t)std::lround(v * 32767.0f);
+                    }
+                } else {
+                    std::memset(outBuf, 0, framesToWrite * outFmt->nBlockAlign);
+                }
+
+                render->ReleaseBuffer(framesToWrite, 0);
+                g_engine.outputLevel.store(clampf(outPeak, 0.0f, 1.0f));
             } else {
-                g_engine.outputLevel.store(0.0f);
+                // couldn't get buffer; drop capture
             }
 
             capture->ReleaseBuffer(framesAvailable);
-
             hr = capture->GetNextPacketSize(&packetFrames);
             if (FAILED(hr)) { fail("Audio capture error (device may have disconnected)."); goto stop_streams; }
         }
@@ -337,13 +662,12 @@ void passthroughLoop(std::string inputId, std::string outputId) {
 stop_streams:
     outClient->Stop();
     inClient->Stop();
-    emit("{\"type\":\"status\",\"running\":false,\"message\":\"Passthrough stopped.\"}");
+    emit("{\"type\":\"status\",\"running\":false,\"message\":\"Audio processing stopped.\"}");
 
 cleanup:
     g_engine.running.store(false);
     g_engine.inputLevel.store(0.0f);
     g_engine.outputLevel.store(0.0f);
-    if (hEvent) CloseHandle(hEvent);
     if (capture) capture->Release();
     if (render) render->Release();
     if (inClient) inClient->Release();
@@ -354,26 +678,6 @@ cleanup:
     if (inFmt) CoTaskMemFree(inFmt);
     if (outFmt) CoTaskMemFree(outFmt);
     if (comInit) CoUninitialize();
-}
-
-std::string jsonGetString(const std::string& src, const std::string& key) {
-    std::string needle = "\"" + key + "\"";
-    size_t pos = src.find(needle);
-    if (pos == std::string::npos) return "";
-    pos = src.find(':', pos + needle.size());
-    if (pos == std::string::npos) return "";
-    pos = src.find('"', pos + 1);
-    if (pos == std::string::npos) return "";
-    std::string out;
-    for (size_t i = pos + 1; i < src.size(); i++) {
-        char c = src[i];
-        if (c == '\\') {
-            if (i + 1 < src.size()) { out += src[i + 1]; i++; continue; }
-        }
-        if (c == '"') break;
-        out += c;
-    }
-    return out;
 }
 
 void emitDevicesResponse(const std::string& id) {
@@ -397,7 +701,7 @@ void emitDevicesResponse(const std::string& id) {
 void emitStatus(const std::string& id = "") {
     std::lock_guard<std::mutex> lock(g_engine.mu);
     std::string msg = g_engine.lastError.empty()
-        ? (g_engine.running.load() ? "Passthrough active (native WASAPI engine)." : "Native audio engine ready. Passthrough stopped.")
+        ? (g_engine.running.load() ? "Audio processing active (native WASAPI DSP engine)." : "Native audio engine ready. Passthrough stopped.")
         : g_engine.lastError;
     std::string json = "{";
     if (!id.empty()) json += "\"type\":\"response\",\"id\":\"" + jsonEscape(id) + "\",\"ok\":true,";
@@ -419,7 +723,7 @@ int main() {
     if (!comInit) {
         emit("{\"type\":\"error\",\"message\":\"Failed to initialize COM for WASAPI.\"}");
     }
-    emit("{\"type\":\"ready\",\"message\":\"AmarSound native audio engine ready (WASAPI).\"}");
+    emit("{\"type\":\"ready\",\"message\":\"AmarSound native audio engine ready (WASAPI + DSP).\"}");
 
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -433,6 +737,23 @@ int main() {
             emitDevicesResponse(id);
         } else if (cmd == "status") {
             emitStatus(id);
+        } else if (cmd == "setEffects") {
+            // Real-time safe: atomics only.
+            g_engine.dsp.enabled.store(jsonGetBool(line, "enabled", g_engine.dsp.enabled.load()));
+            g_engine.dsp.pitchSemitones.store((float)jsonGetNumber(line, "pitchSemitones", g_engine.dsp.pitchSemitones.load()));
+            g_engine.dsp.inputGainDb.store((float)jsonGetNumber(line, "inputGainDb", g_engine.dsp.inputGainDb.load()));
+            g_engine.dsp.outputGainDb.store((float)jsonGetNumber(line, "outputGainDb", g_engine.dsp.outputGainDb.load()));
+            g_engine.dsp.bassDb.store((float)jsonGetNumber(line, "bassDb", g_engine.dsp.bassDb.load()));
+            g_engine.dsp.trebleDb.store((float)jsonGetNumber(line, "trebleDb", g_engine.dsp.trebleDb.load()));
+            g_engine.dsp.robotEnabled.store(jsonGetBool(line, "robotEnabled", g_engine.dsp.robotEnabled.load()));
+            g_engine.dsp.robotMix.store((float)jsonGetNumber(line, "robotMix", g_engine.dsp.robotMix.load()));
+            g_engine.dsp.echoEnabled.store(jsonGetBool(line, "echoEnabled", g_engine.dsp.echoEnabled.load()));
+            g_engine.dsp.echoMix.store((float)jsonGetNumber(line, "echoMix", g_engine.dsp.echoMix.load()));
+            g_engine.dsp.echoDelayMs.store((float)jsonGetNumber(line, "echoDelayMs", g_engine.dsp.echoDelayMs.load()));
+            g_engine.dsp.echoFeedback.store((float)jsonGetNumber(line, "echoFeedback", g_engine.dsp.echoFeedback.load()));
+            g_engine.dsp.reverbEnabled.store(jsonGetBool(line, "reverbEnabled", g_engine.dsp.reverbEnabled.load()));
+            g_engine.dsp.reverbMix.store((float)jsonGetNumber(line, "reverbMix", g_engine.dsp.reverbMix.load()));
+            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true}");
         } else if (cmd == "start") {
             std::string inId = jsonGetString(line, "inputDeviceId");
             std::string outId = jsonGetString(line, "outputDeviceId");
@@ -440,20 +761,14 @@ int main() {
                 emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"Audio passthrough is already running.\"}");
                 continue;
             }
-            // Join previous worker if any
             if (g_engine.worker.joinable()) g_engine.worker.join();
             g_engine.stopRequested.store(false);
-            {
-                std::lock_guard<std::mutex> lock(g_engine.mu);
-                g_engine.lastError.clear();
-                g_engine.inputDeviceId = inId;
-                g_engine.outputDeviceId = outId;
-            }
+            { std::lock_guard<std::mutex> lock(g_engine.mu); g_engine.lastError.clear(); g_engine.inputDeviceId = inId; g_engine.outputDeviceId = outId; }
             g_engine.worker = std::thread([inId, outId]() { passthroughLoop(inId, outId); });
-            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Starting passthrough.\"}");
+            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Starting audio processing.\"}");
         } else if (cmd == "stop") {
             g_engine.stop();
-            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Passthrough stopped.\"}");
+            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Audio processing stopped.\"}");
         } else if (cmd == "quit") {
             g_engine.stop();
             emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Exiting.\"}");

@@ -70,6 +70,23 @@ export type AudioActionResult = {
   error?: string;
 };
 
+export type AudioEffectsSettings = {
+  enabled: boolean;
+  pitchSemitones: number;
+  inputGainDb: number;
+  outputGainDb: number;
+  bassDb: number;
+  trebleDb: number;
+  robotEnabled: boolean;
+  robotMix: number; // 0..1
+  echoEnabled: boolean;
+  echoMix: number; // 0..1
+  echoDelayMs: number;
+  echoFeedback: number; // 0..0.85
+  reverbEnabled: boolean;
+  reverbMix: number; // 0..1
+};
+
 export interface AmarSoundApi {
   getAppVersion: () => Promise<string>;
   getPlatform: () => Promise<string>;
@@ -77,4 +94,5 @@ export interface AmarSoundApi {
   listAudioDevices: () => Promise<AudioDeviceList>;
   startAudioPassthrough: (inputDeviceId: string, outputDeviceId: string) => Promise<AudioActionResult>;
   stopAudioPassthrough: () => Promise<AudioActionResult>;
+  setAudioEffects: (settings: AudioEffectsSettings) => Promise<AudioActionResult>;
 }
