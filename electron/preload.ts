@@ -54,6 +54,15 @@ const amarSoundApi = {
   stopAudioPassthrough: (): Promise<AudioActionResult> => ipcRenderer.invoke('audio:stopPassthrough'),
   setAudioEffects: (settings: AudioEffectsSettings): Promise<AudioActionResult> =>
     ipcRenderer.invoke('audio:setEffects', settings),
+  soundboardList: () => ipcRenderer.invoke('soundboard:list'),
+  soundboardImport: () => ipcRenderer.invoke('soundboard:import'),
+  soundboardRemove: (id: string) => ipcRenderer.invoke('soundboard:remove', id),
+  soundboardPlay: (id: string) => ipcRenderer.invoke('soundboard:play', id),
+  soundboardStop: (id: string) => ipcRenderer.invoke('soundboard:stop', id),
+  soundboardStopAll: () => ipcRenderer.invoke('soundboard:stopAll'),
+  soundboardSetVolume: (masterVolume: number, options?: { soundVolume?: number; soundId?: string; routeToPrimary?: boolean; routeToMonitor?: boolean }) =>
+    ipcRenderer.invoke('soundboard:setVolume', { masterVolume, ...options }),
+  soundboardRename: (id: string, name: string) => ipcRenderer.invoke('soundboard:rename', { id, name }),
 };
 
 contextBridge.exposeInMainWorld('amarSound', amarSoundApi);

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -226,6 +226,22 @@ function createMainWindow(): BrowserWindow {
   return mainWindow;
 }
 
+type SoundboardItem = { id: string; name: string; path: string; fileName: string; format: string; durationSec?: number; missing: boolean };
+function soundboardStorePath() { return path.join(app.getPath('userData'), 'soundboard.json'); }
+function loadSoundboardStore(): SoundboardItem[] {
+  try {
+    const raw = fs.readFileSync(soundboardStorePath(), 'utf-8');
+    const data = JSON.parse(raw);
+    if (!Array.isArray(data)) return [];
+    return data.filter((x) => x && typeof x.id === 'string' && typeof x.path === 'string').map((x) => ({
+      id: String(x.id), name: String(x.name || x.fileName || 'Sound'), path: String(x.path), fileName: String(x.fileName || path.basename(String(x.path))),
+      format: String(x.format || path.extname(String(x.path)).replace('.', '').toLowerCase()), durationSec: typeof x.durationSec === 'number' ? x.durationSec : undefined,
+      missing: !fs.existsSync(String(x.path)),
+    }));
+  } catch { return []; }
+}
+function saveSoundboardStore(items: SoundboardItem[]) { fs.mkdirSync(path.dirname(soundboardStorePath()), { recursive: true }); fs.writeFileSync(soundboardStorePath(), JSON.stringify(items, null, 2), 'utf-8'); }
+
 function registerIpcHandlers(): void {
   ipcMain.handle('app:getVersion', () => app.getVersion());
   ipcMain.handle('app:getPlatform', () => process.platform);
@@ -344,6 +360,101 @@ function registerIpcHandlers(): void {
       const message = err instanceof Error ? err.message : String(err);
       return { ok: false, error: message };
     }
+  });
+
+  ipcMain.handle('soundboard:list', async () => loadSoundboardStore());
+
+  ipcMain.handle('soundboard:import', async () => {
+    const res = await dialog.showOpenDialog({
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Audio Files (WAV supported now)', extensions: ['wav', 'mp3', 'ogg'] }],
+    });
+    if (res.canceled) return { ok: true, items: loadSoundboardStore() };
+    const items = loadSoundboardStore();
+    for (const filePath of res.filePaths) {
+      const ext = path.extname(filePath).replace('.', '').toLowerCase();
+      const item: SoundboardItem = {
+        id: `sb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        name: path.basename(filePath, path.extname(filePath)),
+        path: filePath,
+        fileName: path.basename(filePath),
+        format: ext,
+        missing: !fs.existsSync(filePath),
+      };
+      items.push(item);
+      // try to preload into engine (WAV only for now)
+      if (ext === 'wav') {
+        try {
+          await ensureEngine();
+          const resp = await sendEngineCommand({ cmd: 'soundboardLoad', soundId: item.id, path: filePath }, 10000);
+          if (resp?.ok && typeof resp.durationSec === 'number') item.durationSec = resp.durationSec;
+        } catch { /* keep item; playback may fail later with clear error */ }
+      }
+    }
+    saveSoundboardStore(items);
+    return { ok: true, items };
+  });
+
+  ipcMain.handle('soundboard:remove', async (_evt, id: unknown) => {
+    const soundId = typeof id === 'string' ? id : '';
+    const items = loadSoundboardStore().filter((x) => x.id !== soundId);
+    saveSoundboardStore(items);
+    try { await ensureEngine(); await sendEngineCommand({ cmd: 'soundboardUnload', soundId }, 2000); } catch {}
+    return { ok: true };
+  });
+
+  ipcMain.handle('soundboard:play', async (_evt, id: unknown): Promise<AudioActionResult> => {
+    const soundId = typeof id === 'string' ? id : '';
+    const item = loadSoundboardStore().find((x) => x.id === soundId);
+    if (!item) return { ok: false, error: 'Sound not found.' };
+    if (!fs.existsSync(item.path)) return { ok: false, error: 'Sound file is missing on disk.' };
+    const ext = (item.format || path.extname(item.path).replace('.', '')).toLowerCase();
+    if (ext !== 'wav') return { ok: false, error: `Format .${ext} is not supported by the native engine yet (WAV PCM supported in this milestone).` };
+    try {
+      await ensureEngine();
+      await sendEngineCommand({ cmd: 'soundboardLoad', soundId: item.id, path: item.path }, 10000);
+      const resp = await sendEngineCommand({ cmd: 'soundboardPlay', soundId: item.id, restart: true }, 3000);
+      if (resp?.ok) return { ok: true };
+      return { ok: false, error: resp?.error || 'Failed to play sound.' };
+    } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+
+  ipcMain.handle('soundboard:stop', async (_evt, id: unknown): Promise<AudioActionResult> => {
+    const soundId = typeof id === 'string' ? id : '';
+    try { await ensureEngine(); await sendEngineCommand({ cmd: 'soundboardStop', soundId }, 2000); return { ok: true }; }
+    catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+
+  ipcMain.handle('soundboard:stopAll', async (): Promise<AudioActionResult> => {
+    try { await ensureEngine(); await sendEngineCommand({ cmd: 'soundboardStopAll' }, 2000); return { ok: true }; }
+    catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+
+  ipcMain.handle('soundboard:setVolume', async (_evt, payload: any): Promise<AudioActionResult> => {
+    const masterVolume = typeof payload?.masterVolume === 'number' ? Math.min(1, Math.max(0, payload.masterVolume)) : 0.8;
+    const soundId = typeof payload?.soundId === 'string' ? payload.soundId : '';
+    const soundVolume = typeof payload?.soundVolume === 'number' ? Math.min(1, Math.max(0, payload.soundVolume)) : undefined;
+    const routeToPrimary = typeof payload?.routeToPrimary === 'boolean' ? payload.routeToPrimary : true;
+    const routeToMonitor = typeof payload?.routeToMonitor === 'boolean' ? payload.routeToMonitor : true;
+    try {
+      await ensureEngine();
+      const cmd: any = { cmd: 'soundboardSetSettings', masterVolume, routeToPrimary, routeToMonitor };
+      if (soundId && typeof soundVolume === 'number') { cmd.soundId = soundId; cmd.soundVolume = soundVolume; }
+      await sendEngineCommand(cmd, 2000);
+      return { ok: true };
+    } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+
+  ipcMain.handle('soundboard:rename', async (_evt, payload: any) => {
+    const soundId = typeof payload?.id === 'string' ? payload.id : '';
+    const name = typeof payload?.name === 'string' ? payload.name.trim().slice(0, 100) : '';
+    if (!soundId || !name) return { ok: false, error: 'Invalid name.' };
+    const items = loadSoundboardStore();
+    const item = items.find((x) => x.id === soundId);
+    if (!item) return { ok: false, error: 'Sound not found.' };
+    item.name = name;
+    saveSoundboardStore(items);
+    return { ok: true, items };
   });
 }
 

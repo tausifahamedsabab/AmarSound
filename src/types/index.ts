@@ -32,6 +32,12 @@ export type SoundItem = {
   duration: string;
   hotkey: string;
   isPlaceholder: boolean;
+  path?: string;
+  fileName?: string;
+  volume?: number; // 0..1
+  playing?: boolean;
+  missing?: boolean;
+  format?: string;
 };
 
 export type AiVoiceModel = {
@@ -87,6 +93,16 @@ export type AudioEffectsSettings = {
   reverbMix: number; // 0..1
 };
 
+export type SoundboardItem = {
+  id: string;
+  name: string;
+  path: string;
+  fileName: string;
+  format: string;
+  durationSec?: number;
+  missing: boolean;
+};
+
 export interface AmarSoundApi {
   getAppVersion: () => Promise<string>;
   getPlatform: () => Promise<string>;
@@ -95,4 +111,12 @@ export interface AmarSoundApi {
   startAudioPassthrough: (inputDeviceId: string, outputDeviceId: string, monitorOutputDeviceId?: string) => Promise<AudioActionResult>;
   stopAudioPassthrough: () => Promise<AudioActionResult>;
   setAudioEffects: (settings: AudioEffectsSettings) => Promise<AudioActionResult>;
+  soundboardList: () => Promise<SoundboardItem[]>;
+  soundboardImport: () => Promise<{ ok: boolean; items?: SoundboardItem[]; error?: string }>;
+  soundboardRemove: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  soundboardPlay: (id: string) => Promise<AudioActionResult>;
+  soundboardStop: (id: string) => Promise<AudioActionResult>;
+  soundboardStopAll: () => Promise<AudioActionResult>;
+  soundboardSetVolume: (masterVolume: number, options?: { soundVolume?: number; soundId?: string; routeToPrimary?: boolean; routeToMonitor?: boolean }) => Promise<AudioActionResult>;
+  soundboardRename: (id: string, name: string) => Promise<{ ok: boolean; items?: SoundboardItem[]; error?: string }>;
 }

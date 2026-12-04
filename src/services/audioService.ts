@@ -43,6 +43,39 @@ export async function setAudioEffects(settings: import('@/types').AudioEffectsSe
   return window.amarSound.setAudioEffects(settings);
 }
 
+export async function soundboardList() {
+  if (!window.amarSound) return [];
+  return window.amarSound.soundboardList();
+}
+export async function soundboardImport() {
+  if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' };
+  return window.amarSound.soundboardImport();
+}
+export async function soundboardRemove(id: string) {
+  if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' };
+  return window.amarSound.soundboardRemove(id);
+}
+export async function soundboardPlay(id: string) {
+  if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' };
+  return window.amarSound.soundboardPlay(id);
+}
+export async function soundboardStop(id: string) {
+  if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' };
+  return window.amarSound.soundboardStop(id);
+}
+export async function soundboardStopAll() {
+  if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' };
+  return window.amarSound.soundboardStopAll();
+}
+export async function soundboardSetVolume(masterVolume: number, options?: { soundVolume?: number; soundId?: string; routeToPrimary?: boolean; routeToMonitor?: boolean }) {
+  if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' };
+  return window.amarSound.soundboardSetVolume(masterVolume, options);
+}
+export async function soundboardRename(id: string, name: string) {
+  if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' };
+  return window.amarSound.soundboardRename(id, name);
+}
+
 export async function getAppVersion(): Promise<string> {
   if (!window.amarSound) return 'dev (browser preview)';
   return window.amarSound.getAppVersion();

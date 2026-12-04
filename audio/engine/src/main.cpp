@@ -15,7 +15,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -378,6 +380,84 @@ inline float dbToLin(float db) { return std::pow(10.0f, db / 20.0f); }
 inline float clampf(float v, float lo, float hi) { return std::max(lo, std::min(hi, v)); }
 inline float smooth(float current, float target, float coeff) { return current + (target - current) * coeff; }
 
+struct SoundClip {
+    std::string id;
+    std::string path;
+    std::vector<float> samples; // interleaved
+    int channels = 1;
+    int sampleRate = 48000;
+    std::atomic<bool> playing{false};
+    std::atomic<uint32_t> position{0};
+    std::atomic<float> volume{1.0f};
+};
+
+static bool loadWavFile(const std::string& path, std::vector<float>& outSamples, int& channels, int& sampleRate, std::string& error) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { error = "Could not open file."; return false; }
+    auto readU32 = [&](uint32_t& v)->bool { f.read(reinterpret_cast<char*>(&v), 4); return (bool)f; };
+    auto readU16 = [&](uint16_t& v)->bool { f.read(reinterpret_cast<char*>(&v), 2); return (bool)f; };
+    char riff[4]; f.read(riff,4); uint32_t riffSize=0; readU32(riffSize); char wave[4]; f.read(wave,4);
+    if (std::strncmp(riff,"RIFF",4)!=0 || std::strncmp(wave,"WAVE",4)!=0) { error = "Unsupported file format (WAV RIFF required)."; return false; }
+    uint16_t audioFormat=0; uint16_t numChannels=0; uint32_t sr=0; uint32_t byteRate=0; uint16_t blockAlign=0; uint16_t bitsPerSample=0;
+    bool fmtFound=false; bool dataFound=false; std::vector<char> data;
+    while (f && (!fmtFound || !dataFound)) {
+        char id[4]; if (!f.read(id,4)) break; uint32_t chunkSize=0; if (!readU32(chunkSize)) break;
+        if (std::strncmp(id,"fmt ",4)==0) {
+            readU16(audioFormat); readU16(numChannels); readU32(sr); readU32(byteRate); readU16(blockAlign); readU16(bitsPerSample);
+            if (chunkSize > 16) f.seekg((long)(chunkSize - 16), std::ios::cur);
+            fmtFound = true;
+        } else if (std::strncmp(id,"data",4)==0) {
+            data.resize(chunkSize);
+            f.read(data.data(), chunkSize);
+            dataFound = f.good() || f.gcount() == (std::streamsize)chunkSize;
+            if ((std::streamsize)data.size() > f.gcount()) data.resize((size_t)f.gcount());
+        } else {
+            f.seekg((long)chunkSize, std::ios::cur);
+        }
+    }
+    if (!fmtFound || !dataFound) { error = "Invalid WAV file (missing fmt/data chunk)."; return false; }
+    if (numChannels < 1 || numChannels > 2) { error = "Only mono/stereo WAV is supported in this milestone."; return false; }
+    if (!(audioFormat == 1 || audioFormat == 3)) { error = "Only PCM/float WAV is supported in this milestone."; return false; }
+    channels = (int)numChannels; sampleRate = (int)sr;
+    size_t frameCount = 0;
+    if (audioFormat == 3 && bitsPerSample == 32) {
+        frameCount = data.size() / (4 * channels);
+        outSamples.resize(frameCount * channels);
+        const float* src = reinterpret_cast<const float*>(data.data());
+        for (size_t i=0;i<outSamples.size();i++) outSamples[i] = clampf(src[i], -1.0f, 1.0f);
+    } else if (audioFormat == 1 && bitsPerSample == 16) {
+        frameCount = data.size() / (2 * channels);
+        outSamples.resize(frameCount * channels);
+        const int16_t* src = reinterpret_cast<const int16_t*>(data.data());
+        for (size_t i=0;i<outSamples.size();i++) outSamples[i] = (float)src[i] / 32768.0f;
+    } else if (audioFormat == 1 && bitsPerSample == 24) {
+        frameCount = data.size() / (3 * channels);
+        outSamples.resize(frameCount * channels);
+        for (size_t i=0;i<frameCount*channels;i++) {
+            size_t off = i*3;
+            int32_t v = (int32_t)((unsigned char)data[off] | ((unsigned char)data[off+1] << 8) | ((signed char)data[off+2] << 16));
+            outSamples[i] = clampf((float)v / 8388608.0f, -1.0f, 1.0f);
+        }
+    } else if (audioFormat == 1 && bitsPerSample == 32) {
+        frameCount = data.size() / (4 * channels);
+        outSamples.resize(frameCount * channels);
+        const int32_t* src = reinterpret_cast<const int32_t*>(data.data());
+        for (size_t i=0;i<outSamples.size();i++) outSamples[i] = clampf((float)src[i] / 2147483648.0f, -1.0f, 1.0f);
+    } else {
+        error = "Unsupported WAV bit depth/format."; return false;
+    }
+    if (outSamples.empty()) { error = "WAV file contains no audio samples."; return false; }
+    return true;
+}
+
+struct SoundboardState {
+    std::mutex mu;
+    std::vector<std::shared_ptr<SoundClip>> clips;
+    std::atomic<float> masterVolume{0.8f};
+    std::atomic<bool> routeToPrimary{true};
+    std::atomic<bool> routeToMonitor{true};
+};
+
 struct AudioEngine {
     std::atomic<bool> running{false};
     std::atomic<bool> stopRequested{false};
@@ -389,6 +469,7 @@ struct AudioEngine {
     std::atomic<float> inputLevel{0.0f};
     std::atomic<float> outputLevel{0.0f};
     DspParams dsp;
+    SoundboardState soundboard;
 
     void stop() {
         stopRequested.store(true);
@@ -632,8 +713,32 @@ void passthroughLoop(std::string inputId, std::string outputId, std::string moni
                     c.treble.setHighShelf(dsp.fs, 6000.0f, dsp.sTrebleDb);
                 }
 
+                static thread_local std::vector<std::shared_ptr<SoundClip>> clipSnap;
+                {
+                    std::unique_lock<std::mutex> lk(g_engine.soundboard.mu, std::try_to_lock);
+                    if (lk.owns_lock()) { clipSnap.assign(g_engine.soundboard.clips.begin(), g_engine.soundboard.clips.end()); }
+                }
+                const float sbMaster = clampf(g_engine.soundboard.masterVolume.load(), 0.0f, 1.0f);
+                const bool sbToPrimary = g_engine.soundboard.routeToPrimary.load();
+                const bool sbToMonitor = g_engine.soundboard.routeToMonitor.load();
+                static thread_local std::vector<float> monitorScratch;
+                if (monitorScratch.size() < samples) monitorScratch.resize(samples);
+
                 float outPeak = 0.0f;
                 for (UINT32 frame = 0; frame < framesToWrite; frame++) {
+                    float sbL = 0.0f, sbR = 0.0f;
+                    for (auto &clip : clipSnap) {
+                        if (!clip || !clip->playing.load()) continue;
+                        uint32_t pos = clip->position.load();
+                        int cch = clip->channels > 0 ? clip->channels : 1;
+                        size_t framesAvail = clip->samples.size() / (size_t)cch;
+                        if (pos >= framesAvail) { clip->playing.store(false); clip->position.store(0); continue; }
+                        float vol = clampf(clip->volume.load(), 0.0f, 1.0f) * sbMaster;
+                        float sl = clip->samples[(size_t)pos * cch] * vol;
+                        float sr = (cch > 1) ? clip->samples[(size_t)pos * cch + 1] * vol : sl;
+                        sbL += sl; sbR += sr;
+                        clip->position.store(pos + 1);
+                    }
                     for (int ch = 0; ch < channels; ch++) {
                         size_t idx = (size_t)frame * channels + ch;
                         float x = scratch[idx] * dsp.sInputGain;
@@ -683,11 +788,19 @@ void passthroughLoop(std::string inputId, std::string outputId, std::string moni
                             dsp.ch[ch].reverb.process(x);
                         }
 
+                        // soundboard mix (per routing)
+                        float sb = (ch == 0) ? sbL : sbR;
+                        float xPrimary = x + (sbToPrimary ? sb : 0.0f);
+                        float xMonitor = x + (sbToMonitor ? sb : 0.0f);
+
                         // output gain + safety clip
-                        x *= dsp.sOutputGain;
-                        x = clampf(x, -1.0f, 1.0f);
-                        scratch[idx] = x;
-                        float a = std::abs(x);
+                        xPrimary *= dsp.sOutputGain;
+                        xMonitor *= dsp.sOutputGain;
+                        xPrimary = clampf(xPrimary, -1.0f, 1.0f);
+                        xMonitor = clampf(xMonitor, -1.0f, 1.0f);
+                        scratch[idx] = xPrimary;
+                        monitorScratch[idx] = xMonitor;
+                        float a = std::abs(xPrimary);
                         if (a > outPeak) outPeak = a;
                     }
                 }
@@ -707,7 +820,7 @@ void passthroughLoop(std::string inputId, std::string outputId, std::string moni
                 }
                 render->ReleaseBuffer(framesToWrite, 0);
 
-                // optional monitor output (same processed signal)
+                // optional monitor output (may differ for soundboard routing)
                 if (monitorEnabled && monClient && monRender) {
                     UINT32 monPadding = 0;
                     if (SUCCEEDED(monClient->GetCurrentPadding(&monPadding))) {
@@ -720,10 +833,10 @@ void passthroughLoop(std::string inputId, std::string outputId, std::string moni
                                 const UINT32 monSamples = monWrite * (UINT32)channels;
                                 if (isFloat) {
                                     float* dst = reinterpret_cast<float*>(monBuf);
-                                    for (UINT32 i = 0; i < monSamples; i++) dst[i] = scratch[i];
+                                    for (UINT32 i = 0; i < monSamples; i++) dst[i] = monitorScratch[i];
                                 } else if (is16) {
                                     int16_t* dst = reinterpret_cast<int16_t*>(monBuf);
-                                    for (UINT32 i = 0; i < monSamples; i++) { float v = clampf(scratch[i], -1.0f, 1.0f); dst[i] = (int16_t)std::lround(v * 32767.0f); }
+                                    for (UINT32 i = 0; i < monSamples; i++) { float v = clampf(monitorScratch[i], -1.0f, 1.0f); dst[i] = (int16_t)std::lround(v * 32767.0f); }
                                 } else {
                                     std::memset(monBuf, 0, monWrite * outFmt->nBlockAlign);
                                 }
@@ -731,7 +844,6 @@ void passthroughLoop(std::string inputId, std::string outputId, std::string moni
                             }
                         }
                     } else {
-                        // monitor device error; disable monitor but keep primary
                         monitorEnabled = false;
                         emit("{\"type\":\"error\",\"message\":\"Monitor output device error; monitor disabled.\"}");
                     }
@@ -831,6 +943,75 @@ int main() {
             emitDevicesResponse(id);
         } else if (cmd == "status") {
             emitStatus(id);
+        } else if (cmd == "soundboardLoad") {
+            std::string soundId = jsonGetString(line, "soundId");
+            std::string path = jsonGetString(line, "path");
+            std::vector<float> samples; int ch=1; int sr=48000; std::string err;
+            if (soundId.empty() || path.empty()) {
+                emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"Missing soundId/path.\"}");
+            } else if (!loadWavFile(path, samples, ch, sr, err)) {
+                emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"" + jsonEscape(err) + "\"}");
+            } else {
+                auto clip = std::make_shared<SoundClip>();
+                clip->id = soundId; clip->path = path; clip->samples = std::move(samples); clip->channels = ch; clip->sampleRate = sr;
+                std::lock_guard<std::mutex> lock(g_engine.soundboard.mu);
+                bool replaced=false;
+                for (auto &c : g_engine.soundboard.clips) { if (c && c->id == soundId) { c = clip; replaced=true; break; } }
+                if (!replaced) {
+                    if (g_engine.soundboard.clips.size() >= 64) { // safe cap
+                        g_engine.soundboard.clips.erase(g_engine.soundboard.clips.begin());
+                    }
+                    g_engine.soundboard.clips.push_back(clip);
+                }
+                emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"durationSec\":" + std::to_string(clip->channels > 0 ? (double)clip->samples.size() / (double)(clip->channels * clip->sampleRate) : 0.0) + "}");
+            }
+        } else if (cmd == "soundboardPlay") {
+            std::string soundId = jsonGetString(line, "soundId");
+            bool restart = jsonGetBool(line, "restart", true);
+            std::lock_guard<std::mutex> lock(g_engine.soundboard.mu);
+            // enforce simultaneous playback cap (8)
+            int playingCount = 0;
+            for (auto &c : g_engine.soundboard.clips) { if (c && c->playing.load()) playingCount++; }
+            bool found=false;
+            for (auto &c : g_engine.soundboard.clips) {
+                if (c && c->id == soundId) {
+                    if (!c->playing.load() && playingCount >= 8) {
+                        emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"Too many sounds playing at once (max 8). Stop one first.\"}");
+                        found=true; // handled
+                        goto soundboard_play_done;
+                    }
+                    if (restart) c->position.store(0);
+                    c->playing.store(true);
+                    found=true; break;
+                }
+            }
+            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":" + (found?"true":"false") + (found?"":",\"error\":\"Sound not loaded.\"") + "}");
+            soundboard_play_done:;
+        } else if (cmd == "soundboardStop") {
+            std::string soundId = jsonGetString(line, "soundId");
+            std::lock_guard<std::mutex> lock(g_engine.soundboard.mu);
+            for (auto &c : g_engine.soundboard.clips) { if (c && c->id == soundId) { c->playing.store(false); c->position.store(0); } }
+            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true}");
+        } else if (cmd == "soundboardStopAll") {
+            std::lock_guard<std::mutex> lock(g_engine.soundboard.mu);
+            for (auto &c : g_engine.soundboard.clips) { if (c) { c->playing.store(false); c->position.store(0); } }
+            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true}");
+        } else if (cmd == "soundboardUnload") {
+            std::string soundId = jsonGetString(line, "soundId");
+            std::lock_guard<std::mutex> lock(g_engine.soundboard.mu);
+            g_engine.soundboard.clips.erase(std::remove_if(g_engine.soundboard.clips.begin(), g_engine.soundboard.clips.end(), [&](auto &c){ return c && c->id == soundId; }), g_engine.soundboard.clips.end());
+            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true}");
+        } else if (cmd == "soundboardSetSettings") {
+            g_engine.soundboard.masterVolume.store((float)jsonGetNumber(line, "masterVolume", g_engine.soundboard.masterVolume.load()));
+            g_engine.soundboard.routeToPrimary.store(jsonGetBool(line, "routeToPrimary", g_engine.soundboard.routeToPrimary.load()));
+            g_engine.soundboard.routeToMonitor.store(jsonGetBool(line, "routeToMonitor", g_engine.soundboard.routeToMonitor.load()));
+            std::string soundId = jsonGetString(line, "soundId");
+            if (!soundId.empty()) {
+                float vol = (float)jsonGetNumber(line, "soundVolume", 1.0);
+                std::lock_guard<std::mutex> lock(g_engine.soundboard.mu);
+                for (auto &c : g_engine.soundboard.clips) { if (c && c->id == soundId) c->volume.store(vol); }
+            }
+            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true}");
         } else if (cmd == "setEffects") {
             // Real-time safe: atomics only.
             g_engine.dsp.enabled.store(jsonGetBool(line, "enabled", g_engine.dsp.enabled.load()));
