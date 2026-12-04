@@ -272,16 +272,17 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'audio:startPassthrough',
-    async (_evt, payload: { inputDeviceId?: unknown; outputDeviceId?: unknown }): Promise<AudioActionResult> => {
+    async (_evt, payload: { inputDeviceId?: unknown; outputDeviceId?: unknown; monitorOutputDeviceId?: unknown }): Promise<AudioActionResult> => {
       const inputDeviceId = typeof payload?.inputDeviceId === 'string' ? payload.inputDeviceId : '';
       const outputDeviceId = typeof payload?.outputDeviceId === 'string' ? payload.outputDeviceId : '';
+      const monitorOutputDeviceId = typeof payload?.monitorOutputDeviceId === 'string' ? payload.monitorOutputDeviceId : '';
       // Basic validation: allow empty string (system default) or known-shaped IDs.
-      if (inputDeviceId.length > 500 || outputDeviceId.length > 500) {
+      if (inputDeviceId.length > 500 || outputDeviceId.length > 500 || monitorOutputDeviceId.length > 500) {
         return { ok: false, error: 'Invalid device ID.' };
       }
       try {
         await ensureEngine();
-        const resp = await sendEngineCommand({ cmd: 'start', inputDeviceId, outputDeviceId }, 7000);
+        const resp = await sendEngineCommand({ cmd: 'start', inputDeviceId, outputDeviceId, monitorOutputDeviceId }, 7000);
         if (resp?.ok) {
           setStatus({ connected: true, running: true, message: 'Starting passthrough...', backend: 'native-wasapi' });
           return { ok: true, message: resp.message || 'Starting passthrough.' };

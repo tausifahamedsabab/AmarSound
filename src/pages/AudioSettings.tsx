@@ -12,6 +12,15 @@ const defaultStatus: AudioEngineStatus = {
   message: 'Checking native audio engine status...',
 };
 
+function isVirtualOutputDevice(name: string): boolean {
+  const n = name.toLowerCase();
+  return n.includes('cable input') || n.includes('vb-audio') || n.includes('virtual cable') || n.includes('voicemeeter');
+}
+function isVirtualInputDevice(name: string): boolean {
+  const n = name.toLowerCase();
+  return n.includes('cable output') || n.includes('vb-audio') || n.includes('virtual cable') || n.includes('voicemeeter');
+}
+
 export function AudioSettings() {
   const [sampleRate, setSampleRate] = useState('48 kHz');
   const [bufferSize, setBufferSize] = useState('256 samples');
@@ -19,6 +28,8 @@ export function AudioSettings() {
   const [outputs, setOutputs] = useState<AudioDevice[]>([]);
   const [selectedInput, setSelectedInput] = useState('');
   const [selectedOutput, setSelectedOutput] = useState('');
+  const [monitorEnabled, setMonitorEnabled] = useState(false);
+  const [selectedMonitorOutput, setSelectedMonitorOutput] = useState('');
   const [status, setStatus] = useState<AudioEngineStatus>(defaultStatus);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -34,6 +45,13 @@ export function AudioSettings() {
     () => outputs.find((d) => d.id === selectedOutput)?.name ?? 'System default output',
     [outputs, selectedOutput],
   );
+  const selectedMonitorName = useMemo(
+    () => outputs.find((d) => d.id === selectedMonitorOutput)?.name ?? 'System default output',
+    [outputs, selectedMonitorOutput],
+  );
+  const virtualOutputCandidates = useMemo(() => outputs.filter((d) => isVirtualOutputDevice(d.name)), [outputs]);
+  const virtualInputCandidates = useMemo(() => inputs.filter((d) => isVirtualInputDevice(d.name)), [inputs]);
+  const hasVirtualRoute = virtualOutputCandidates.length > 0;
 
   async function refreshStatus() {
     try {
@@ -65,6 +83,10 @@ export function AudioSettings() {
         if (prev && list.outputs.some((d) => d.id === prev)) return prev;
         return list.outputs.find((d) => d.isDefault)?.id ?? list.outputs[0]?.id ?? '';
       });
+      setSelectedMonitorOutput((prev) => {
+        if (prev && list.outputs.some((d) => d.id === prev)) return prev;
+        return list.outputs.find((d) => d.isDefault)?.id ?? list.outputs[0]?.id ?? '';
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to list audio devices.');
       setStatus((prev) => ({ ...prev, connected: false, running: false }));
@@ -91,7 +113,8 @@ export function AudioSettings() {
         if (!result.ok) setError(result.error || 'Failed to stop passthrough.');
       } else {
         // Safety note: passthrough to speakers can cause feedback.
-        const result = await startAudioPassthrough(selectedInput, selectedOutput);
+        const monitorId = monitorEnabled && selectedMonitorOutput && selectedMonitorOutput !== selectedOutput ? selectedMonitorOutput : '';
+        const result = await startAudioPassthrough(selectedInput, selectedOutput, monitorId);
         if (!result.ok) setError(result.error || 'Failed to start passthrough.');
       }
       await refreshStatus();
@@ -180,8 +203,8 @@ export function AudioSettings() {
             <div className="card-header">
               <div className="card-icon"><Volume2 size={18} /></div>
               <div>
-                <h3 className="card-title">Output device</h3>
-                <p className="card-subtitle">Speakers or headphones</p>
+                <h3 className="card-title">Output device (primary)</h3>
+                <p className="card-subtitle">Speakers/headphones or a virtual cable input</p>
               </div>
             </div>
             <button className="btn-secondary" onClick={() => void refreshDevices()} disabled={loadingDevices || busy} title="Refresh audio devices">
@@ -234,6 +257,67 @@ export function AudioSettings() {
           <div className="card-header">
             <div className="card-icon"><Settings2 size={18} /></div>
             <div>
+              <h3 className="card-title">Virtual microphone routing (Windows)</h3>
+              <p className="card-subtitle">Route processed audio to a compatible virtual audio device (e.g. VB-CABLE)</p>
+            </div>
+          </div>
+        </div>
+
+        <div className={`notice ${hasVirtualRoute ? 'info' : 'warning'}`} style={{ marginBottom: 12 }}>
+          <AlertCircle size={16} />
+          <span>
+            {hasVirtualRoute ? (
+              <>
+                <strong>Compatible virtual device detected:</strong>{' '}
+                {virtualOutputCandidates.map((d) => d.name).join(', ')}
+                {virtualInputCandidates.length > 0 ? ` (Windows input: ${virtualInputCandidates.map((d) => d.name).join(', ')})` : ''}
+                . Select the virtual output as the primary output to make processed audio available to other apps.
+              </>
+            ) : (
+              <>
+                <strong>No compatible virtual audio device detected.</strong> AmarSound does not install drivers automatically.
+                Install a compatible virtual audio cable/device manually (for example VB-CABLE), then click Refresh.
+                After installation, select its playback endpoint as Output and choose its matching input endpoint in the target app.
+              </>
+            )}
+          </span>
+        </div>
+
+        <div className="detail-list">
+          <div className="detail-row"><span className="muted">Virtual output (playback endpoint)</span><span>{virtualOutputCandidates.length > 0 ? 'Detected' : 'Not detected'}</span></div>
+          <div className="detail-row"><span className="muted">Virtual input (app microphone)</span><span>{virtualInputCandidates.length > 0 ? 'Detected' : 'Not detected'}</span></div>
+          <div className="detail-row"><span className="muted">Driver install by AmarSound</span><span>No (manual / third-party, not bundled)</span></div>
+        </div>
+
+        <div className="divider" />
+        <label className="toggle-row">
+          <div>
+            <div className="control-label">Optional headphone monitoring</div>
+            <div className="muted small">Send the same processed audio to a separate monitor output (prevents using speakers as the virtual route). Use headphones to avoid feedback.</div>
+          </div>
+          <button className={`toggle ${monitorEnabled ? 'on' : ''}`} onClick={() => setMonitorEnabled((v) => !v)} aria-pressed={monitorEnabled} aria-label="Enable headphone monitoring" disabled={status.running}>
+            <span className="toggle-thumb" />
+          </button>
+        </label>
+
+        {monitorEnabled && (
+          <div className="field" style={{ marginTop: 12 }}>
+            <label className="field-label" htmlFor="monitor-device">Monitor output (headphones)</label>
+            <select id="monitor-device" className="select" value={selectedMonitorOutput} onChange={(e) => setSelectedMonitorOutput(e.target.value)} disabled={loadingDevices || status.running || outputs.length === 0}>
+              {outputs.length === 0 ? <option value="">No output devices detected</option> : outputs.map((d) => (
+                <option key={d.id} value={d.id}>{d.name}{d.isDefault ? ' (Default)' : ''}</option>
+              ))}
+            </select>
+            <p className="muted small">Monitoring is separate from the primary output. Set primary output to the virtual cable device for other apps; set monitor to headphones.</p>
+          </div>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="card-header-row">
+          <div className="card-header">
+            <div className="card-icon"><Settings2 size={18} /></div>
+            <div>
               <h3 className="card-title">Live passthrough test (native engine)</h3>
               <p className="card-subtitle">Real microphone passthrough through the native Windows WASAPI engine</p>
             </div>
@@ -259,8 +343,12 @@ export function AudioSettings() {
             <span>{selectedInputName}</span>
           </div>
           <div className="detail-row">
-            <span className="muted">Selected output</span>
+            <span className="muted">Selected output (primary)</span>
             <span>{selectedOutputName}</span>
+          </div>
+          <div className="detail-row">
+            <span className="muted">Monitoring</span>
+            <span>{monitorEnabled ? selectedMonitorName : 'Disabled'}</span>
           </div>
           <div className="detail-row">
             <span className="muted">Mode</span>

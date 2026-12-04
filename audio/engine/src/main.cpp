@@ -408,20 +408,25 @@ float computePeakFloat(const std::vector<float>& data, int channels) {
     return peak;
 }
 
-void passthroughLoop(std::string inputId, std::string outputId) {
+void passthroughLoop(std::string inputId, std::string outputId, std::string monitorOutputId = "") {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool comInit = SUCCEEDED(hr) || hr == S_FALSE || hr == RPC_E_CHANGED_MODE;
 
     IMMDeviceEnumerator* enumerator = nullptr;
     IMMDevice* inDev = nullptr;
     IMMDevice* outDev = nullptr;
+    IMMDevice* monDev = nullptr;
     IAudioClient* inClient = nullptr;
     IAudioClient* outClient = nullptr;
+    IAudioClient* monClient = nullptr;
     IAudioCaptureClient* capture = nullptr;
     IAudioRenderClient* render = nullptr;
+    IAudioRenderClient* monRender = nullptr;
     WAVEFORMATEX* inFmt = nullptr;
     WAVEFORMATEX* outFmt = nullptr;
+    WAVEFORMATEX* monFmt = nullptr;
     DspState dsp;
+    bool monitorEnabled = false;
 
     auto fail = [&](const std::string& msg) {
         { std::lock_guard<std::mutex> lock(g_engine.mu); g_engine.lastError = msg; }
@@ -458,18 +463,56 @@ void passthroughLoop(std::string inputId, std::string outputId) {
         goto cleanup;
     }
 
+    // Optional monitor output (separate device). If it fails, continue without monitor.
+    if (!monitorOutputId.empty() && monitorOutputId != outputId) {
+        if (SUCCEEDED(enumerator->GetDevice(utf8ToWide(monitorOutputId).c_str(), &monDev)) && monDev) {
+            if (SUCCEEDED(monDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&monClient)) && monClient) {
+                if (SUCCEEDED(monClient->GetMixFormat(&monFmt)) && monFmt) {
+                    bool monMatch = (inFmt->wFormatTag == monFmt->wFormatTag && inFmt->nChannels == monFmt->nChannels &&
+                                     inFmt->nSamplesPerSec == monFmt->nSamplesPerSec && inFmt->wBitsPerSample == monFmt->wBitsPerSample);
+                    if (monMatch) {
+                        monitorEnabled = true;
+                    } else {
+                        emit("{\"type\":\"error\",\"message\":\"Monitor output format differs from primary output; monitor disabled for this session.\"}");
+                        CoTaskMemFree(monFmt); monFmt = nullptr;
+                        monClient->Release(); monClient = nullptr;
+                        monDev->Release(); monDev = nullptr;
+                    }
+                }
+            }
+        }
+        if (!monitorEnabled && monDev && !monClient) { monDev->Release(); monDev = nullptr; }
+    }
+
     {
         REFERENCE_TIME bufferDuration = 200000; // 20ms
         hr = inClient->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, bufferDuration, 0, inFmt, nullptr);
         if (FAILED(hr)) { fail("Failed to initialize input device (shared mode). Check microphone permissions and device availability."); goto cleanup; }
         hr = outClient->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, bufferDuration, 0, outFmt, nullptr);
         if (FAILED(hr)) { fail("Failed to initialize output device (shared mode). Check device availability."); goto cleanup; }
+        if (monitorEnabled && monClient) {
+            hr = monClient->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, bufferDuration, 0, monFmt ? monFmt : outFmt, nullptr);
+            if (FAILED(hr)) {
+                emit("{\"type\":\"error\",\"message\":\"Failed to initialize monitor output device; continuing without monitor.\"}");
+                monClient->Release(); monClient = nullptr;
+                if (monDev) { monDev->Release(); monDev = nullptr; }
+                if (monFmt) { CoTaskMemFree(monFmt); monFmt = nullptr; }
+                monitorEnabled = false;
+            }
+        }
     }
 
     hr = inClient->GetService(__uuidof(IAudioCaptureClient), (void**)&capture);
     if (FAILED(hr) || !capture) { fail("Failed to access capture client."); goto cleanup; }
     hr = outClient->GetService(__uuidof(IAudioRenderClient), (void**)&render);
     if (FAILED(hr) || !render) { fail("Failed to access render client."); goto cleanup; }
+    if (monitorEnabled && monClient) {
+        hr = monClient->GetService(__uuidof(IAudioRenderClient), (void**)&monRender);
+        if (FAILED(hr) || !monRender) {
+            emit("{\"type\":\"error\",\"message\":\"Failed to access monitor render client; continuing without monitor.\"}");
+            monitorEnabled = false;
+        }
+    }
 
     {
         UINT32 outFrames = 0;
@@ -480,6 +523,15 @@ void passthroughLoop(std::string inputId, std::string outputId) {
             render->ReleaseBuffer(outFrames, AUDCLNT_BUFFERFLAGS_SILENT);
         }
     }
+    if (monitorEnabled && monClient && monRender) {
+        UINT32 monFrames = 0;
+        monClient->GetBufferSize(&monFrames);
+        BYTE* monBuf = nullptr;
+        if (SUCCEEDED(monRender->GetBuffer(monFrames, &monBuf)) && monBuf) {
+            std::memset(monBuf, 0, monFrames * outFmt->nBlockAlign);
+            monRender->ReleaseBuffer(monFrames, AUDCLNT_BUFFERFLAGS_SILENT);
+        }
+    }
 
     dsp.init((int)inFmt->nChannels, (float)inFmt->nSamplesPerSec);
 
@@ -487,6 +539,13 @@ void passthroughLoop(std::string inputId, std::string outputId) {
     if (FAILED(hr)) { fail("Failed to start microphone capture."); goto cleanup; }
     hr = outClient->Start();
     if (FAILED(hr)) { inClient->Stop(); fail("Failed to start output playback."); goto cleanup; }
+    if (monitorEnabled && monClient) {
+        hr = monClient->Start();
+        if (FAILED(hr)) {
+            emit("{\"type\":\"error\",\"message\":\"Failed to start monitor output; continuing without monitor.\"}");
+            monitorEnabled = false;
+        }
+    }
 
     g_engine.running.store(true);
     emit("{\"type\":\"status\",\"running\":true,\"message\":\"Audio processing active (native WASAPI DSP engine).\"}");
@@ -633,7 +692,7 @@ void passthroughLoop(std::string inputId, std::string outputId) {
                     }
                 }
 
-                // write output
+                // write output (primary)
                 if (isFloat) {
                     float* dst = reinterpret_cast<float*>(outBuf);
                     for (UINT32 i = 0; i < samples; i++) dst[i] = scratch[i];
@@ -646,8 +705,38 @@ void passthroughLoop(std::string inputId, std::string outputId) {
                 } else {
                     std::memset(outBuf, 0, framesToWrite * outFmt->nBlockAlign);
                 }
-
                 render->ReleaseBuffer(framesToWrite, 0);
+
+                // optional monitor output (same processed signal)
+                if (monitorEnabled && monClient && monRender) {
+                    UINT32 monPadding = 0;
+                    if (SUCCEEDED(monClient->GetCurrentPadding(&monPadding))) {
+                        UINT32 monBufFrames = 0; monClient->GetBufferSize(&monBufFrames);
+                        UINT32 monAvail = (monBufFrames > monPadding) ? (monBufFrames - monPadding) : 0;
+                        UINT32 monWrite = framesToWrite < monAvail ? framesToWrite : monAvail;
+                        if (monWrite > 0) {
+                            BYTE* monBuf = nullptr;
+                            if (SUCCEEDED(monRender->GetBuffer(monWrite, &monBuf)) && monBuf) {
+                                const UINT32 monSamples = monWrite * (UINT32)channels;
+                                if (isFloat) {
+                                    float* dst = reinterpret_cast<float*>(monBuf);
+                                    for (UINT32 i = 0; i < monSamples; i++) dst[i] = scratch[i];
+                                } else if (is16) {
+                                    int16_t* dst = reinterpret_cast<int16_t*>(monBuf);
+                                    for (UINT32 i = 0; i < monSamples; i++) { float v = clampf(scratch[i], -1.0f, 1.0f); dst[i] = (int16_t)std::lround(v * 32767.0f); }
+                                } else {
+                                    std::memset(monBuf, 0, monWrite * outFmt->nBlockAlign);
+                                }
+                                monRender->ReleaseBuffer(monWrite, 0);
+                            }
+                        }
+                    } else {
+                        // monitor device error; disable monitor but keep primary
+                        monitorEnabled = false;
+                        emit("{\"type\":\"error\",\"message\":\"Monitor output device error; monitor disabled.\"}");
+                    }
+                }
+
                 g_engine.outputLevel.store(clampf(outPeak, 0.0f, 1.0f));
             } else {
                 // couldn't get buffer; drop capture
@@ -660,8 +749,9 @@ void passthroughLoop(std::string inputId, std::string outputId) {
     }
 
 stop_streams:
-    outClient->Stop();
-    inClient->Stop();
+    if (monClient) monClient->Stop();
+    if (outClient) outClient->Stop();
+    if (inClient) inClient->Stop();
     emit("{\"type\":\"status\",\"running\":false,\"message\":\"Audio processing stopped.\"}");
 
 cleanup:
@@ -670,13 +760,17 @@ cleanup:
     g_engine.outputLevel.store(0.0f);
     if (capture) capture->Release();
     if (render) render->Release();
+    if (monRender) monRender->Release();
     if (inClient) inClient->Release();
     if (outClient) outClient->Release();
+    if (monClient) monClient->Release();
     if (inDev) inDev->Release();
     if (outDev) outDev->Release();
+    if (monDev) monDev->Release();
     if (enumerator) enumerator->Release();
     if (inFmt) CoTaskMemFree(inFmt);
     if (outFmt) CoTaskMemFree(outFmt);
+    if (monFmt) CoTaskMemFree(monFmt);
     if (comInit) CoUninitialize();
 }
 
@@ -757,6 +851,7 @@ int main() {
         } else if (cmd == "start") {
             std::string inId = jsonGetString(line, "inputDeviceId");
             std::string outId = jsonGetString(line, "outputDeviceId");
+            std::string monId = jsonGetString(line, "monitorOutputDeviceId");
             if (g_engine.running.load()) {
                 emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"Audio passthrough is already running.\"}");
                 continue;
@@ -764,7 +859,7 @@ int main() {
             if (g_engine.worker.joinable()) g_engine.worker.join();
             g_engine.stopRequested.store(false);
             { std::lock_guard<std::mutex> lock(g_engine.mu); g_engine.lastError.clear(); g_engine.inputDeviceId = inId; g_engine.outputDeviceId = outId; }
-            g_engine.worker = std::thread([inId, outId]() { passthroughLoop(inId, outId); });
+            g_engine.worker = std::thread([inId, outId, monId]() { passthroughLoop(inId, outId, monId); });
             emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Starting audio processing.\"}");
         } else if (cmd == "stop") {
             g_engine.stop();

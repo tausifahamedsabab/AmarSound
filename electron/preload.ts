@@ -49,8 +49,8 @@ const amarSoundApi = {
   getPlatform: (): Promise<string> => ipcRenderer.invoke('app:getPlatform'),
   getAudioEngineStatus: (): Promise<AudioEngineStatus> => ipcRenderer.invoke('audio:getEngineStatus'),
   listAudioDevices: (): Promise<AudioDeviceList> => ipcRenderer.invoke('audio:listDevices'),
-  startAudioPassthrough: (inputDeviceId: string, outputDeviceId: string): Promise<AudioActionResult> =>
-    ipcRenderer.invoke('audio:startPassthrough', { inputDeviceId, outputDeviceId }),
+  startAudioPassthrough: (inputDeviceId: string, outputDeviceId: string, monitorOutputDeviceId?: string): Promise<AudioActionResult> =>
+    ipcRenderer.invoke('audio:startPassthrough', { inputDeviceId, outputDeviceId, monitorOutputDeviceId }),
   stopAudioPassthrough: (): Promise<AudioActionResult> => ipcRenderer.invoke('audio:stopPassthrough'),
   setAudioEffects: (settings: AudioEffectsSettings): Promise<AudioActionResult> =>
     ipcRenderer.invoke('audio:setEffects', settings),

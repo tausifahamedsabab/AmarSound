@@ -92,7 +92,7 @@ export interface AmarSoundApi {
   getPlatform: () => Promise<string>;
   getAudioEngineStatus: () => Promise<AudioEngineStatus>;
   listAudioDevices: () => Promise<AudioDeviceList>;
-  startAudioPassthrough: (inputDeviceId: string, outputDeviceId: string) => Promise<AudioActionResult>;
+  startAudioPassthrough: (inputDeviceId: string, outputDeviceId: string, monitorOutputDeviceId?: string) => Promise<AudioActionResult>;
   stopAudioPassthrough: () => Promise<AudioActionResult>;
   setAudioEffects: (settings: AudioEffectsSettings) => Promise<AudioActionResult>;
 }

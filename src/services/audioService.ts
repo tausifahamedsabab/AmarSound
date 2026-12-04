@@ -27,9 +27,10 @@ export async function listAudioDevices(): Promise<AudioDeviceList> {
 export async function startAudioPassthrough(
   inputDeviceId: string,
   outputDeviceId: string,
+  monitorOutputDeviceId?: string,
 ): Promise<AudioActionResult> {
   if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' };
-  return window.amarSound.startAudioPassthrough(inputDeviceId, outputDeviceId);
+  return window.amarSound.startAudioPassthrough(inputDeviceId, outputDeviceId, monitorOutputDeviceId);
 }
 
 export async function stopAudioPassthrough(): Promise<AudioActionResult> {
