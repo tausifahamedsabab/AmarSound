@@ -1,18 +1,42 @@
 import { ArrowRight, Mic, Volume2, Waves, Bot, Music2, ShieldCheck } from 'lucide-react';
+import BlurText from '@/components/BlurText';
 import SpotlightCard from '@/components/SpotlightCard';
 import type { PageId } from '@/types';
+
+const HERO_HEADLINE = 'Real-time voice changing, built the right way.';
+let hasPlayedHeroHeadline = false;
 
 type DashboardProps = {
   onNavigate: (page: PageId) => void;
 };
 
 export function Dashboard({ onNavigate }: DashboardProps) {
+  const animateHeroHeadline = !hasPlayedHeroHeadline;
+
   return (
     <div className="page-stack">
       <section className="hero-card">
         <div className="hero-copy">
           <p className="eyebrow">Welcome to AmarSound</p>
-          <h2 className="hero-title">Real-time voice changing, built the right way.</h2>
+          {animateHeroHeadline ? (
+            <BlurText
+              as="h2"
+              text={HERO_HEADLINE}
+              className="hero-title"
+              animateBy="words"
+              direction="top"
+              delay={45}
+              stepDuration={0.28}
+              blur={6}
+              distance={18}
+              trigger="load"
+              onAnimationComplete={() => {
+                hasPlayedHeroHeadline = true;
+              }}
+            />
+          ) : (
+            <h2 className="hero-title">{HERO_HEADLINE}</h2>
+          )}
           <p className="hero-text">
             This is the AmarSound desktop foundation. The interface is ready for the next milestones:
             device detection, DSP voice effects, soundboard playback, and optional AI voice features.
