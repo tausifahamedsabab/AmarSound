@@ -31,18 +31,21 @@ These features are planned and are **not** implemented yet:
 
 ## Current Development Status
 
-**Status: Documentation and planning**
+**Status: Milestone 1 — Desktop foundation (UI preview)**
 
 What exists today:
-- Initial project documentation (this repository).
+- Initial project documentation
+- Electron + React + TypeScript desktop shell (foundation)
+- UI screens for Dashboard, Voice Effects, Soundboard, AI Voices, and Audio Settings (preview only)
+- Secure Electron setup (context isolation, preload bridge, no Node integration in renderer)
 
 What does not exist yet:
-- Application source code
-- Audio processing pipeline
-- Electron/React UI
-- JUCE audio engine integration
+- Real audio device detection/enumeration
+- Real-time audio processing pipeline
+- C++/JUCE audio engine integration
 - Python/PyTorch inference integration
-- Virtual microphone driver/integration
+- Virtual microphone driver/integration (future milestone)
+- AI real-time voice conversion (future milestone)
 - Installers or releases
 
 ## Project Principles

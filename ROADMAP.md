@@ -29,10 +29,10 @@ Exit criteria:
 **Goal:** Get a basic Electron + React + TypeScript app running on Windows.
 
 Planned tasks:
-- [ ] Create the Electron + React + TypeScript skeleton
-- [ ] Build a simple UI layout (device selectors, effect controls, status area)
+- [x] Create the Electron + React + TypeScript skeleton
+- [x] Build a simple UI layout (device selectors, effect controls, status area)
 - [ ] Add basic app settings storage (local config)
-- [ ] Set up a development workflow for running the desktop app
+- [x] Set up a development workflow for running the desktop app
 
 Exit criteria:
 - The AmarSound desktop window launches locally

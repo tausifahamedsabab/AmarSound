@@ -4,9 +4,10 @@ This guide explains the intended development setup for AmarSound. The project is
 
 ## Current State
 
-- The repository currently contains documentation only.
-- There is no runnable app, build script, or dependency manifest yet.
-- Do not expect `npm install`, `cmake`, or app launch commands to work until the project scaffold is created.
+- The repository contains project documentation and a **Milestone 1 desktop foundation** (Electron + React + TypeScript + Vite).
+- The desktop UI launches as a Windows app shell with preview screens.
+- **No real audio processing, device detection, virtual microphone, or AI conversion is implemented yet.**
+- Native C++/JUCE audio engine integration has not started.
 
 ## Prerequisites (Planned)
 
@@ -87,21 +88,35 @@ When the app exists, manual checks should include:
 - Processed audio is audible
 - App handles device disconnect/reconnect gracefully
 
-## Local Run Instructions (Future)
+## Local Run Instructions (Desktop Foundation)
 
-These commands are **placeholders** for when the scaffold exists. Do not treat them as working commands today.
+These commands work for the current Milestone 1 desktop foundation:
 
 ```powershell
-# Frontend/Desktop (planned)
-# npm install
-# npm run dev
+# Install dependencies (first time)
+npm install
 
-# Native audio engine build (planned)
+# Run the desktop app in development mode (Vite + Electron)
+npm run dev
+
+# Type-check (renderer + Electron main/preload)
+npm run typecheck
+
+# Build for production (renderer + Electron main/preload)
+npm run build
+
+# Build and launch the desktop app
+npm run start
+```
+
+### Native Audio Engine (Future)
+
+The C++/JUCE audio engine is not implemented yet. When it exists, build commands will be documented here (example placeholder):
+
+```powershell
 # cmake -S audio/engine -B build/audio
 # cmake --build build/audio --config Debug
 ```
-
-The exact commands will be documented once the first working scaffold is committed.
 
 ## AI Experiment Workflow (Future, Optional)
 
