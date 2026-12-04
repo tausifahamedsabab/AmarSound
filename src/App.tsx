@@ -27,7 +27,7 @@ const pageMeta: Record<PageId, { title: string; subtitle: string }> = {
   },
   'audio-settings': {
     title: 'Audio Settings',
-    subtitle: 'Configure input/output devices when the audio engine is connected.',
+    subtitle: 'Select devices and run live microphone passthrough (native WASAPI engine).',
   },
 };
 

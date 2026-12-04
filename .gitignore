@@ -31,3 +31,6 @@ Thumbs.db
 # Local app data (future)
 local-data/
 temp/
+
+# Native audio engine build output
+audio/engine/bin/

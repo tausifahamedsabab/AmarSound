@@ -1,6 +1,7 @@
 import { ArrowRight, Mic, Volume2, Waves, Bot, Music2, ShieldCheck } from 'lucide-react';
 import BlurText from '@/components/BlurText';
 import SpotlightCard from '@/components/SpotlightCard';
+import { useAppInfo } from '@/hooks/useAppInfo';
 import type { PageId } from '@/types';
 
 const HERO_HEADLINE = 'Real-time voice changing, built the right way.';
@@ -12,6 +13,7 @@ type DashboardProps = {
 
 export function Dashboard({ onNavigate }: DashboardProps) {
   const animateHeroHeadline = !hasPlayedHeroHeadline;
+  const { engineStatus } = useAppInfo();
 
   return (
     <div className="page-stack">
@@ -56,7 +58,9 @@ export function Dashboard({ onNavigate }: DashboardProps) {
           <div className="status-list">
             <div className="status-row">
               <span className="status-label">Audio engine</span>
-              <span className="status-value muted">Not connected (planned)</span>
+              <span className="status-value muted">
+                {engineStatus.connected ? (engineStatus.running ? 'Connected (passthrough running)' : 'Connected (ready)') : 'Not connected'}
+              </span>
             </div>
             <div className="status-row">
               <span className="status-label">Voice processing</span>

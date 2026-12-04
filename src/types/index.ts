@@ -45,11 +45,36 @@ export type AiVoiceModel = {
 
 export type AudioEngineStatus = {
   connected: boolean;
+  running: boolean;
   message: string;
+  backend?: 'native-wasapi';
+  inputLevel?: number;
+  outputLevel?: number;
+  lastError?: string;
+};
+
+export type AudioDevice = {
+  id: string;
+  name: string;
+  isDefault: boolean;
+};
+
+export type AudioDeviceList = {
+  inputs: AudioDevice[];
+  outputs: AudioDevice[];
+};
+
+export type AudioActionResult = {
+  ok: boolean;
+  message?: string;
+  error?: string;
 };
 
 export interface AmarSoundApi {
   getAppVersion: () => Promise<string>;
   getPlatform: () => Promise<string>;
   getAudioEngineStatus: () => Promise<AudioEngineStatus>;
+  listAudioDevices: () => Promise<AudioDeviceList>;
+  startAudioPassthrough: (inputDeviceId: string, outputDeviceId: string) => Promise<AudioActionResult>;
+  stopAudioPassthrough: () => Promise<AudioActionResult>;
 }

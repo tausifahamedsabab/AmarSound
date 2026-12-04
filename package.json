@@ -8,12 +8,13 @@
   "license": "UNLICENSED",
   "main": "dist-electron/main.js",
   "scripts": {
-    "dev": "npm run build:electron && concurrently -k \"npm:dev:renderer\" \"npm:dev:electron\"",
+    "dev": "npm run build:electron && npm run build:audio-engine && concurrently -k \"npm:dev:renderer\" \"npm:dev:electron\"",
     "dev:renderer": "vite",
     "dev:electron": "wait-on tcp:5173 && electron .",
-    "build": "npm run build:renderer && npm run build:electron",
+    "build": "npm run build:renderer && npm run build:electron && npm run build:audio-engine",
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
+    "build:audio-engine": "node -e \"require('fs').mkdirSync('audio/engine/bin',{recursive:true})\" && g++ -std=c++17 -O2 -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -mconsole -o audio/engine/bin/amarsound-audio-engine.exe audio/engine/src/main.cpp -lole32 -luuid -lpropsys -lwinmm",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "start": "npm run build && electron .",
     "preview": "vite preview"

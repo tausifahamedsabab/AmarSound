@@ -7,6 +7,7 @@ export function useAppInfo() {
   const [platform, setPlatform] = useState('...');
   const [engineStatus, setEngineStatus] = useState<AudioEngineStatus>({
     connected: false,
+    running: false,
     message: 'Checking audio engine status...',
   });
 
@@ -24,6 +25,7 @@ export function useAppInfo() {
         if (!mounted) return;
         setEngineStatus({
           connected: false,
+          running: false,
           message: 'Unable to read engine status. Native audio engine is not connected.',
         });
       }
