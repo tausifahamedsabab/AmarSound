@@ -39,8 +39,10 @@ function isDev(): boolean {
 }
 
 function getEnginePath(): string {
+  // Packaged app: extraResources places engine under resources/audio/engine/bin
+  const packaged = path.join(process.resourcesPath, 'audio', 'engine', 'bin', 'amarsound-audio-engine.exe');
+  if (fs.existsSync(packaged)) return packaged;
   // Dev / repo build: native sidecar built into audio/engine/bin.
-  // Packaged path can be added later when installer packaging is implemented.
   const devPath = path.join(app.getAppPath(), 'audio', 'engine', 'bin', 'amarsound-audio-engine.exe');
   if (fs.existsSync(devPath)) return devPath;
   const alt = path.join(process.cwd(), 'audio', 'engine', 'bin', 'amarsound-audio-engine.exe');
@@ -274,6 +276,8 @@ function getAiWorkerScript() {
 function getBaseModelsDir() {
   const env = process.env.AMARSOUND_AI_BASE_MODELS_DIR;
   if (env && fs.existsSync(env)) return env;
+  const packagedDir = path.join(process.resourcesPath, 'ai', 'models', 'base');
+  if (fs.existsSync(packagedDir)) return packagedDir;
   const appDir = path.join(app.getAppPath(), 'ai', 'models', 'base');
   if (fs.existsSync(appDir)) return appDir;
   const userDir = path.join(app.getPath('userData'), 'ai-base-models');

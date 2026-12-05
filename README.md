@@ -31,22 +31,57 @@ These features are planned and are **not** implemented yet:
 
 ## Current Development Status
 
-**Status: Milestone 1 — Desktop foundation (UI preview)**
+**Status: Active development (Windows desktop prototype)**
 
-What exists today:
-- Initial project documentation
-- Electron + React + TypeScript desktop shell (foundation)
-- UI screens for Dashboard, Voice Effects, Soundboard, AI Voices, and Audio Settings (preview only)
-- Secure Electron setup (context isolation, preload bridge, no Node integration in renderer)
+What exists today (verified in code/builds on this dev machine):
+- Electron + React + TypeScript desktop app shell
+- Native Windows WASAPI audio engine sidecar (udio/engine) for capture/playback/routing
+- Real microphone input -> processed output passthrough (device selection in UI)
+- DSP voice effects (gain/pitch/EQ/robot/echo/reverb) in native engine
+- Soundboard (WAV import/play/route/mix) via native engine
+- Virtual microphone *routing* by selecting a virtual audio device as output (no custom driver bundled)
+- Offline AI voice-conversion worker prototype (Python + ONNX Runtime) with RVC v2 ONNX adapter code path; **real model conversion not verified on this machine** (no model weights bundled/downloaded)
+- Windows x64 installer + portable packaging config (electron-builder)
 
-What does not exist yet:
-- Real audio device detection/enumeration
-- Real-time audio processing pipeline
-- C++/JUCE audio engine integration
-- Python/PyTorch inference integration
-- Virtual microphone driver/integration (future milestone)
-- AI real-time voice conversion (future milestone)
-- Installers or releases
+What does **not** exist / not verified yet:
+- Custom virtual microphone driver (VB-Cable/virtual device still required externally)
+- Live real-time AI microphone conversion (NOT implemented)
+- Verified end-to-end AI conversion on a real model in this environment (prerequisite missing)
+- Code-signed installer (no signing certificate configured)
+- Clean-machine install validation (not performed in this session)
+
+## Windows Build / Installation (x64)
+
+### Supported
+- **Windows x64 (tested build target):** Windows 10/11 x64 expected (not validated on a clean machine)
+- **Windows ARM64:** not supported/claimed (not built or tested)
+
+### Artifacts (local build output)
+- Installer: 
+elease/AmarSound-Setup-0.1.0-win-x64.exe (NSIS)
+- Portable: 
+elease/AmarSound-0.1.0-win-x64-portable.exe
+
+### Installer behavior
+- Per-user install (no admin required by default), selectable install directory
+- Start Menu shortcut created; desktop shortcut optional (enabled)
+- Uninstall supported via Windows installed apps
+- User settings/models are stored under %APPDATA%\AmarSound (not removed by normal updates; uninstall behavior should be verified)
+
+### Portable build
+- Separate portable executable (no install). Stores app data in the normal Electron user-data location unless configured otherwise.
+- Limitation: not tested on clean machines; native engine still must be present in packaged resources.
+
+### Native / runtime dependencies
+- Native audio engine binary is bundled (
+esources/audio/engine/bin/amarsound-audio-engine.exe).
+- The engine is built with MinGW g++ and may require the appropriate Windows C/C++ runtime on target PCs; **clean-machine runtime dependency was not verified**.
+- AI offline conversion is **not** out-of-the-box: requires user-installed Python + i/requirements.txt deps (ONNX Runtime) and manually imported models/base models. The app bundles the worker script only.
+- No large/unlicensed AI models are bundled.
+
+### Security / signing
+- Electron security settings kept (contextIsolation on, nodeIntegration off, sandbox on).
+- **Code signing:** NOT configured / NOT verified. Do not treat builds as signed.
 
 ## Project Principles
 

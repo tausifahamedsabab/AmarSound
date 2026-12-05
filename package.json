@@ -17,7 +17,11 @@
     "build:audio-engine": "node -e \"require('fs').mkdirSync('audio/engine/bin',{recursive:true})\" && g++ -std=c++17 -O2 -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -mconsole -o audio/engine/bin/amarsound-audio-engine.exe audio/engine/src/main.cpp -lole32 -luuid -lpropsys -lwinmm",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "start": "npm run build && electron .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "dist": "npm run build && electron-builder --win --x64",
+    "dist:win": "npm run build && electron-builder --win nsis portable --x64",
+    "dist:portable": "npm run build && electron-builder --win portable --x64",
+    "pack": "npm run build && electron-builder --dir --win --x64"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -39,9 +43,81 @@
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.0",
     "electron": "^33.2.1",
+    "electron-builder": "^26.0.12",
     "shadcn": "^4.24.1",
     "typescript": "^5.7.2",
     "vite": "^6.0.3",
     "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.amarsound.app",
+    "productName": "AmarSound",
+    "copyright": "Copyright (c) AmarSound Contributors",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "audio/engine/bin/",
+        "to": "audio/engine/bin",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "ai/",
+        "to": "ai",
+        "filter": [
+          "**/*",
+          "!**/.venv/**",
+          "!**/__pycache__/**",
+          "!**/*.pyc",
+          "!**/models/base/*.onnx",
+          "!**/models/base/*.bin",
+          "!**/models/base/*.pt",
+          "!**/models/base/*.pth"
+        ]
+      }
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "${productName}-${version}-win-${arch}-${target}.${ext}",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "allowElevation": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "AmarSound",
+      "uninstallDisplayName": "AmarSound",
+      "artifactName": "${productName}-Setup-${version}-win-${arch}.${ext}",
+      "include": "build/installer.nsh"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-win-${arch}-portable.${ext}"
+    }
   }
 }

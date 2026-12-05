@@ -42,3 +42,7 @@ __pycache__/
 ai/models/base/*.onnx
 ai/models/base/*.bin
 
+
+# Packaging output
+release/
+

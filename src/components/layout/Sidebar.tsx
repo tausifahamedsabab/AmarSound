@@ -69,7 +69,7 @@ export function Sidebar({ activePage, onNavigate, appVersion, engineConnected }:
           <span>AmarSound</span>
           <span className="muted">v{appVersion}</span>
         </div>
-        <div className="sidebar-note">Desktop foundation (UI preview)</div>
+        <div className="sidebar-note">Windows desktop build (some features in progress)</div>
       </div>
     </aside>
   );
