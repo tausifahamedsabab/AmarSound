@@ -61,6 +61,15 @@ export type AudioEngineStatus = {
   inputLevel?: number;
   outputLevel?: number;
   lastError?: string;
+  sampleRate?: number;
+  channels?: number;
+  bufferFrames?: number;
+  mode?: string;
+  callbackCount?: number;
+  underrunCount?: number;
+  overrunCount?: number;
+  lastCallbackMs?: number;
+  maxCallbackMs?: number;
 };
 
 export type AudioDevice = {
@@ -239,4 +248,9 @@ export interface AmarSoundApi {
   recordHistoryList: () => Promise<RecordingHistoryEntry[]>;
   recordHistoryOpenFolder: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
   recordHistoryDeleteEntry: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  audioRestartEngine: () => Promise<{ ok: boolean; message?: string; error?: string }>;
+  audioGetDiagnostics: () => Promise<any>;
+  audioExportDiagnostics: () => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
+  audioGetPrefs: () => Promise<any>;
+  audioSavePrefs: (prefs: any) => Promise<{ ok: boolean; error?: string }>;
 }

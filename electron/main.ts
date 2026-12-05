@@ -12,6 +12,15 @@ type AudioEngineStatus = {
   message: string;
   backend?: 'native-wasapi';
   lastError?: string;
+  sampleRate?: number;
+  channels?: number;
+  bufferFrames?: number;
+  mode?: string;
+  callbackCount?: number;
+  underrunCount?: number;
+  overrunCount?: number;
+  lastCallbackMs?: number;
+  maxCallbackMs?: number;
 };
 
 type AudioDevice = { id: string; name: string; isDefault: boolean };
@@ -417,9 +426,86 @@ function recordingHistoryPath() { return path.join(app.getPath('userData'), 'rec
 function loadRecordingHistory(): RecordingHistoryEntry[] { try { const raw = fs.readFileSync(recordingHistoryPath(), 'utf-8'); const d = JSON.parse(raw); return Array.isArray(d) ? d : []; } catch { return []; } }
 function saveRecordingHistory(items: RecordingHistoryEntry[]) { fs.mkdirSync(path.dirname(recordingHistoryPath()), { recursive: true }); fs.writeFileSync(recordingHistoryPath(), JSON.stringify(items.slice(0,200), null, 2), 'utf-8'); }
 function addRecordingHistory(entry: RecordingHistoryEntry) { const items = loadRecordingHistory(); items.unshift(entry); saveRecordingHistory(items); }
+
+function stopRecordingInternalSafe() {
+  // engine will stop recording on stop/quit; this is a best-effort placeholder
+}
+
+async function getAudioEngineStatusForDiag(): Promise<any> {
+  try {
+    if (!engineProc) startEngine();
+    if (!engineProc) return engineStatus;
+    if (engineReady) {
+      const resp = await sendEngineCommand({ cmd: 'status' }, 2000);
+      if (resp?.ok) return resp;
+    }
+    return engineStatus;
+  } catch {
+    return engineStatus;
+  }
+}
 function registerIpcHandlers(): void {
   ipcMain.handle('app:getVersion', () => app.getVersion());
   ipcMain.handle('app:getPlatform', () => process.platform);
+
+  ipcMain.handle('audio:getPrefs', async () => {
+    try { return JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'audio-settings.json'), 'utf-8')); } catch { return {}; }
+  });
+  ipcMain.handle('audio:savePrefs', async (_evt, prefs: any) => {
+    const pth = path.join(app.getPath('userData'), 'audio-settings.json');
+    const cur = (()=>{ try { return JSON.parse(fs.readFileSync(pth,'utf-8')); } catch { return {}; } })();
+    const next = { ...cur, ...(prefs && typeof prefs === 'object' ? prefs : {}) };
+    fs.mkdirSync(path.dirname(pth), { recursive: true });
+    fs.writeFileSync(pth, JSON.stringify(next, null, 2), 'utf-8');
+    return { ok: true };
+  });
+
+  ipcMain.handle('audio:restartEngine', async () => {
+    try {
+      stopRecordingInternalSafe();
+      stopEngine();
+      startEngine();
+      return { ok: true, message: 'Audio engine restart requested.' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('audio:getDiagnostics', async () => {
+    const diag: any = {
+      generatedAt: new Date().toISOString(),
+      appVersion: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      node: process.versions.node,
+      engineStatus: null,
+      devices: null,
+      settings: { sampleRate: 'engine-managed (WASAPI shared mix format)', bufferSize: 'engine-managed (WASAPI shared buffer)', mode: 'shared (exclusive not implemented)' },
+      notes: [
+        'No microphone audio samples or personal file contents are included.',
+        'Latency/underrun counters are reported by the native engine when available.',
+      ]
+    };
+    try { diag.engineStatus = await getAudioEngineStatusForDiag(); } catch (e) { diag.engineStatus = { error: String(e) }; }
+    try { if (engineProc && engineReady) { const r = await sendEngineCommand({ cmd: 'listDevices' }, 5000); diag.devices = r?.devices || null; } } catch (e) { diag.devicesError = String(e); }
+    return diag;
+  });
+
+  ipcMain.handle('audio:exportDiagnostics', async () => {
+    const diag = await (async () => {
+      const d: any = { generatedAt: new Date().toISOString(), appVersion: app.getVersion(), platform: process.platform, arch: process.arch, engine: null, devices: null, config: { mode: 'shared', sampleRate: 'engine-managed', buffer: 'engine-managed' } };
+      try { d.engine = await getAudioEngineStatusForDiag(); } catch (e) { d.engine = { error: String(e) }; }
+      try { if (engineProc && engineReady) { const r = await sendEngineCommand({ cmd: 'listDevices' }, 5000); d.devices = r?.devices || null; } } catch {}
+      return d;
+    })();
+    const res = await dialog.showSaveDialog({ defaultPath: 'amarsound-diagnostics.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (res.canceled || !res.filePath) return { ok: true, canceled: true };
+    fs.writeFileSync(res.filePath, JSON.stringify(diag, null, 2), 'utf-8');
+    return { ok: true, path: res.filePath };
+  });
+
 
   ipcMain.handle('audio:getEngineStatus', async (): Promise<AudioEngineStatus> => {
     try {
@@ -433,6 +519,15 @@ function registerIpcHandlers(): void {
             running: !!resp.running,
             message: typeof resp.message === 'string' ? resp.message : engineStatus.message,
             backend: 'native-wasapi',
+            sampleRate: typeof resp.sampleRate === 'number' ? resp.sampleRate : undefined,
+            channels: typeof resp.channels === 'number' ? resp.channels : undefined,
+            bufferFrames: typeof resp.bufferFrames === 'number' ? resp.bufferFrames : undefined,
+            mode: typeof resp.mode === 'string' ? resp.mode : undefined,
+            callbackCount: typeof resp.callbackCount === 'number' ? resp.callbackCount : undefined,
+            underrunCount: typeof resp.underrunCount === 'number' ? resp.underrunCount : undefined,
+            overrunCount: typeof resp.overrunCount === 'number' ? resp.overrunCount : undefined,
+            lastCallbackMs: typeof resp.lastCallbackMs === 'number' ? resp.lastCallbackMs : undefined,
+            maxCallbackMs: typeof resp.maxCallbackMs === 'number' ? resp.maxCallbackMs : undefined,
           });
         }
       }

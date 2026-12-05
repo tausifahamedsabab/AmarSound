@@ -519,6 +519,13 @@ struct AudioEngine {
     RecordingState recording;
     std::atomic<int> activeSampleRate{48000};
     std::atomic<int> activeChannels{2};
+    std::atomic<int> activeBufferFrames{0};
+    std::atomic<long long> callbackCount{0};
+    std::atomic<long long> underrunCount{0};
+    std::atomic<long long> overrunCount{0};
+    std::atomic<double> lastCallbackMs{0.0};
+    std::atomic<double> maxCallbackMs{0.0};
+    std::string activeMode = "shared";
 
     void stop() {
         stopRequested.store(true);
@@ -845,8 +852,11 @@ void passthroughLoop(std::string inputId, std::string outputId, std::string moni
             if (FAILED(outClient->GetCurrentPadding(&outPadding))) { capture->ReleaseBuffer(framesAvailable); fail("Output device error (device may have disconnected)."); goto stop_streams; }
             UINT32 outBufferFrames = 0;
             outClient->GetBufferSize(&outBufferFrames);
+            g_engine.activeBufferFrames.store((int)outBufferFrames);
             UINT32 availableOut = (outBufferFrames > outPadding) ? (outBufferFrames - outPadding) : 0;
             UINT32 framesToWrite = framesAvailable < availableOut ? framesAvailable : availableOut;
+            if (framesAvailable > 0 && availableOut == 0) g_engine.underrunCount.fetch_add(1);
+            g_engine.callbackCount.fetch_add(1);
 
             BYTE* outBuf = nullptr;
             if (framesToWrite > 0 && SUCCEEDED(render->GetBuffer(framesToWrite, &outBuf)) && outBuf) {
@@ -1132,6 +1142,15 @@ void emitStatus(const std::string& id = "") {
     json += ",\"message\":\"" + jsonEscape(msg) + "\"";
     json += ",\"inputLevel\":" + std::to_string(g_engine.inputLevel.load());
     json += ",\"outputLevel\":" + std::to_string(g_engine.outputLevel.load());
+    json += ",\"sampleRate\":" + std::to_string(g_engine.activeSampleRate.load());
+    json += ",\"channels\":" + std::to_string(g_engine.activeChannels.load());
+    json += ",\"bufferFrames\":" + std::to_string(g_engine.activeBufferFrames.load());
+    json += ",\"mode\":\"" + jsonEscape(g_engine.activeMode) + "\"";
+    json += ",\"callbackCount\":" + std::to_string((long long)g_engine.callbackCount.load());
+    json += ",\"underrunCount\":" + std::to_string((long long)g_engine.underrunCount.load());
+    json += ",\"overrunCount\":" + std::to_string((long long)g_engine.overrunCount.load());
+    json += ",\"lastCallbackMs\":" + std::to_string(g_engine.lastCallbackMs.load());
+    json += ",\"maxCallbackMs\":" + std::to_string(g_engine.maxCallbackMs.load());
     json += "}";
     emit(json);
 }

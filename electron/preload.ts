@@ -93,6 +93,11 @@ const amarSoundApi = {
   recordHistoryList: () => ipcRenderer.invoke('record:historyList'),
   recordHistoryOpenFolder: (filePath: string) => ipcRenderer.invoke('record:openFolder', filePath),
   recordHistoryDeleteEntry: (id: string) => ipcRenderer.invoke('record:historyDelete', id),
+  audioRestartEngine: () => ipcRenderer.invoke('audio:restartEngine'),
+  audioGetDiagnostics: () => ipcRenderer.invoke('audio:getDiagnostics'),
+  audioExportDiagnostics: () => ipcRenderer.invoke('audio:exportDiagnostics'),
+  audioGetPrefs: () => ipcRenderer.invoke('audio:getPrefs'),
+  audioSavePrefs: (prefs: any) => ipcRenderer.invoke('audio:savePrefs', prefs),
 };
 
 contextBridge.exposeInMainWorld('amarSound', amarSoundApi);

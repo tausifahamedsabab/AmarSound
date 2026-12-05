@@ -91,6 +91,12 @@ export async function recordHistoryList() { if (!window.amarSound) return []; re
 export async function recordHistoryOpenFolder(filePath: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.recordHistoryOpenFolder(filePath); }
 export async function recordHistoryDeleteEntry(id: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.recordHistoryDeleteEntry(id); }
 
+export async function audioRestartEngine() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.audioRestartEngine(); }
+export async function audioGetDiagnostics() { if (!window.amarSound) return { error: 'Desktop bridge not available.' }; return window.amarSound.audioGetDiagnostics(); }
+export async function audioExportDiagnostics() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.audioExportDiagnostics(); }
+export async function audioGetPrefs() { if (!window.amarSound) return {}; return window.amarSound.audioGetPrefs(); }
+export async function audioSavePrefs(prefs: any) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.audioSavePrefs(prefs); }
+
 export async function getAppVersion(): Promise<string> {
   if (!window.amarSound) return 'dev (browser preview)';
   return window.amarSound.getAppVersion();

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Mic, Play, RefreshCw, Settings2, Square, Volume2 } from 'lucide-react';
-import { getAudioEngineStatus, listAudioDevices, startAudioPassthrough, stopAudioPassthrough } from '@/services/audioService';
+import { audioExportDiagnostics, audioGetPrefs, audioRestartEngine, audioSavePrefs, getAudioEngineStatus, listAudioDevices, startAudioPassthrough, stopAudioPassthrough } from '@/services/audioService';
 import type { AudioDevice, AudioEngineStatus } from '@/types';
 
-const sampleRates = ['44.1 kHz', '48 kHz', '96 kHz'];
-const bufferSizes = ['64 samples', '128 samples', '256 samples', '512 samples'];
+// WASAPI shared mode: sample rate/buffer are engine/device-managed in this milestone.
+// No fake selectable values are shown as applied.
 
 const defaultStatus: AudioEngineStatus = {
   connected: false,
@@ -22,8 +22,6 @@ function isVirtualInputDevice(name: string): boolean {
 }
 
 export function AudioSettings() {
-  const [sampleRate, setSampleRate] = useState('48 kHz');
-  const [bufferSize, setBufferSize] = useState('256 samples');
   const [inputs, setInputs] = useState<AudioDevice[]>([]);
   const [outputs, setOutputs] = useState<AudioDevice[]>([]);
   const [selectedInput, setSelectedInput] = useState('');
@@ -34,6 +32,7 @@ export function AudioSettings() {
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
 
   const hasDevices = inputs.length > 0 && outputs.length > 0;
 
@@ -70,23 +69,25 @@ export function AudioSettings() {
     setLoadingDevices(true);
     setError(null);
     try {
-      const [list, nextStatus] = await Promise.all([listAudioDevices(), getAudioEngineStatus()]);
+      const [list, nextStatus, prefs] = await Promise.all([listAudioDevices(), getAudioEngineStatus(), prefsLoaded ? Promise.resolve(null) : audioGetPrefs()]);
       setInputs(list.inputs);
       setOutputs(list.outputs);
       setStatus(nextStatus);
-
-      setSelectedInput((prev) => {
-        if (prev && list.inputs.some((d) => d.id === prev)) return prev;
-        return list.inputs.find((d) => d.isDefault)?.id ?? list.inputs[0]?.id ?? '';
-      });
-      setSelectedOutput((prev) => {
-        if (prev && list.outputs.some((d) => d.id === prev)) return prev;
-        return list.outputs.find((d) => d.isDefault)?.id ?? list.outputs[0]?.id ?? '';
-      });
-      setSelectedMonitorOutput((prev) => {
-        if (prev && list.outputs.some((d) => d.id === prev)) return prev;
-        return list.outputs.find((d) => d.isDefault)?.id ?? list.outputs[0]?.id ?? '';
-      });
+      const saved = (prefs && typeof prefs === 'object') ? prefs as any : null;
+      const pick = (prev: string, savedId: string | undefined, listItems: AudioDevice[]) => {
+        if (prev && listItems.some((d) => d.id === prev)) return prev;
+        if (savedId && listItems.some((d) => d.id === savedId)) return savedId;
+        return listItems.find((d) => d.isDefault)?.id ?? listItems[0]?.id ?? '';
+      };
+      setSelectedInput((prev) => pick(prev, !prefsLoaded ? saved?.inputDeviceId : undefined, list.inputs));
+      setSelectedOutput((prev) => pick(prev, !prefsLoaded ? saved?.outputDeviceId : undefined, list.outputs));
+      setSelectedMonitorOutput((prev) => pick(prev, !prefsLoaded ? saved?.monitorOutputDeviceId : undefined, list.outputs));
+      if (!prefsLoaded && saved) {
+        if (typeof saved.monitorEnabled === 'boolean') setMonitorEnabled(saved.monitorEnabled);
+        setPrefsLoaded(true);
+      } else if (!prefsLoaded) {
+        setPrefsLoaded(true);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to list audio devices.');
       setStatus((prev) => ({ ...prev, connected: false, running: false }));
@@ -104,6 +105,22 @@ export function AudioSettings() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  async function handleRestartEngine() {
+    setBusy(true); setError(null);
+    try {
+      const r = await audioRestartEngine();
+      if (!r.ok) setError(r.error || 'Failed to restart audio engine.');
+      await refreshStatus();
+      await refreshDevices();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Failed to restart engine.'); }
+    finally { setBusy(false); }
+  }
+
+  async function handleExportDiagnostics() {
+    const r = await audioExportDiagnostics();
+    if (!r.ok) setError(r.error || 'Failed to export diagnostics.');
+  }
+
   async function handleStartStop() {
     setBusy(true);
     setError(null);
@@ -114,6 +131,7 @@ export function AudioSettings() {
       } else {
         // Safety note: passthrough to speakers can cause feedback.
         const monitorId = monitorEnabled && selectedMonitorOutput && selectedMonitorOutput !== selectedOutput ? selectedMonitorOutput : '';
+        await audioSavePrefs({ inputDeviceId: selectedInput, outputDeviceId: selectedOutput, monitorOutputDeviceId: selectedMonitorOutput, monitorEnabled });
         const result = await startAudioPassthrough(selectedInput, selectedOutput, monitorId);
         if (!result.ok) setError(result.error || 'Failed to start passthrough.');
       }
@@ -369,61 +387,31 @@ export function AudioSettings() {
           <div className="card-header">
             <div className="card-icon"><Settings2 size={18} /></div>
             <div>
-              <h3 className="card-title">Audio configuration (planned)</h3>
-              <p className="card-subtitle">These settings are UI-only in this milestone (engine uses device defaults)</p>
+              <h3 className="card-title">Diagnostics &amp; engine controls</h3>
+              <p className="card-subtitle">Real engine-reported values (no fake meters)</p>
             </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="secondary-button" onClick={() => void handleRestartEngine()} disabled={busy}>Restart engine</button>
+            <button className="secondary-button" onClick={() => void handleExportDiagnostics()} disabled={busy}>Export diagnostics</button>
           </div>
         </div>
 
-        <div className="grid-2">
-          <div className="field">
-            <label className="field-label" htmlFor="sample-rate">Sample rate</label>
-            <select
-              id="sample-rate"
-              className="select"
-              value={sampleRate}
-              onChange={(e) => setSampleRate(e.target.value)}
-              disabled={status.running}
-            >
-              {sampleRates.map((rate) => (
-                <option key={rate} value={rate}>{rate}</option>
-              ))}
-            </select>
-            <p className="muted small">UI preference only for now. Actual device format is chosen by Windows/WASAPI.</p>
-          </div>
-
-          <div className="field">
-            <label className="field-label" htmlFor="buffer-size">Buffer size</label>
-            <select
-              id="buffer-size"
-              className="select"
-              value={bufferSize}
-              onChange={(e) => setBufferSize(e.target.value)}
-              disabled={status.running}
-            >
-              {bufferSizes.map((size) => (
-                <option key={size} value={size}>{size}</option>
-              ))}
-            </select>
-            <p className="muted small">UI preference only for now. Engine uses a fixed internal buffer in this milestone.</p>
-          </div>
+        <div className="detail-list">
+          <div className="detail-row"><span className="muted">Mode</span><span>{status.mode || 'shared (WASAPI shared mode)'}{status.mode === 'shared' ? '' : ' (shared mode default)'}</span></div>
+          <div className="detail-row"><span className="muted">Sample rate (actual)</span><span>{status.sampleRate ? status.sampleRate + ' Hz' : 'Unknown (engine not reporting)'}</span></div>
+          <div className="detail-row"><span className="muted">Channels (actual)</span><span>{status.channels ? String(status.channels) : 'Unknown'}</span></div>
+          <div className="detail-row"><span className="muted">Buffer size (actual)</span><span>{status.bufferFrames ? status.bufferFrames + ' frames' : 'Unknown (engine not reporting)'}</span></div>
+          <div className="detail-row"><span className="muted">Callbacks / underruns / overruns</span><span>{(status.callbackCount ?? 0) + ' / ' + (status.underrunCount ?? 0) + ' / ' + (status.overrunCount ?? 0)}</span></div>
+          <div className="detail-row"><span className="muted">Callback timing (ms)</span><span>{typeof status.lastCallbackMs === 'number' ? ('last ' + status.lastCallbackMs.toFixed(3) + ' / max ' + (status.maxCallbackMs ?? 0).toFixed(3)) : 'Not instrumented in this build'}</span></div>
+          <div className="detail-row"><span className="muted">Audio backend</span><span>Native Windows WASAPI sidecar (C++/MinGW build), shared mode</span></div>
+          <div className="detail-row"><span className="muted">Virtual microphone driver</span><span>Not bundled. Use an external virtual device (e.g. VB-Cable) and select it as output.</span></div>
         </div>
 
         <div className="divider" />
-        <div className="detail-list">
-          <div className="detail-row">
-            <span className="muted">Audio backend</span>
-            <span>Native Windows WASAPI sidecar (C++/MinGW build)</span>
-          </div>
-          <div className="detail-row">
-            <span className="muted">Virtual microphone</span>
-            <span>Future milestone (not implemented)</span>
-          </div>
-          <div className="detail-row">
-            <span className="muted">Compatibility target</span>
-            <span>Windows 10/11, common mics/speakers/headsets/interfaces</span>
-          </div>
-        </div>
+        <p className="muted small">
+          Sample rate/buffer/mode are currently engine/device-managed (WASAPI shared mode). Unsupported/exclusive configuration UI is not exposed as applied in this milestone. If formats differ, set devices to the same default format in Windows Sound settings.
+        </p>
       </section>
     </div>
   );
