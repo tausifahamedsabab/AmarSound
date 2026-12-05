@@ -149,3 +149,11 @@ Remaining blockers/limits unchanged:
 - No custom virtual mic driver.
 - Exclusive mode / callback timing instrumentation not implemented.
 - Physical audio matrix and 30-minute stability not run.
+
+## Continuation audit (this turn)
+
+- Inspected git status (clean before changes), git history, and SYSTEM_TEST_REPORT.md.
+- Re-ran automated validation: `npm run test` PASS (typecheck + dsp_test).
+- Confirmed Windows packaging config exists (electron-builder) and installer/portable artifacts were previously built (`release/AmarSound-Setup-0.1.0-win-x64.exe`, `release/AmarSound-0.1.0-win-x64-portable.exe`). No clean-machine install test performed.
+- Small beta hardening fix: backup restore now validates backup content types before writing known JSON files.
+- No new physical hardware tests performed. No AI model conversion verified.

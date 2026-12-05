@@ -477,6 +477,15 @@ function registerIpcHandlers(): void {
     if (!raw || raw.format !== 'amarsound-backup' || typeof raw.data !== 'object') return { ok: false, error: 'Invalid backup format.' };
     const userData = app.getPath('userData');
     fs.mkdirSync(userData, { recursive: true });
+    const isObj = (v: any) => v && typeof v === 'object' && !Array.isArray(v);
+    const isArr = (v: any) => Array.isArray(v);
+    const valid =
+      (raw.data.audioSettings == null || isObj(raw.data.audioSettings)) &&
+      (raw.data.voiceProfiles == null || isObj(raw.data.voiceProfiles)) &&
+      (raw.data.soundboard == null || isArr(raw.data.soundboard)) &&
+      (raw.data.recordings == null || isArr(raw.data.recordings)) &&
+      (raw.data.aiModels == null || isArr(raw.data.aiModels));
+    if (!valid) return { ok: false, error: 'Invalid backup contents.' };
     const writeIf = (name: string, value: any) => {
       if (value === null || value === undefined) return;
       const target = path.join(userData, name);
