@@ -242,9 +242,10 @@ function loadSoundboardStore(): SoundboardItem[] {
 }
 function saveSoundboardStore(items: SoundboardItem[]) { fs.mkdirSync(path.dirname(soundboardStorePath()), { recursive: true }); fs.writeFileSync(soundboardStorePath(), JSON.stringify(items, null, 2), 'utf-8'); }
 
-// -------------------- AI worker (prototype, offline) --------------------
-type AiModelEntry = { id: string; name: string; path: string; license: string; source: string; sizeBytes?: number; importedAt: string };
-type AiRuntimeStatus = { workerReady: boolean; onnxruntimeInstalled: boolean; availableProviders: string[]; selectedProvider?: string; loadedModelId?: string; loadedModelName?: string; lastError?: string; lastLatencyMs?: number; lastRtf?: number; enabled: boolean; bypass: boolean };
+
+// -------------------- AI worker (offline file conversion) --------------------
+type AiModelEntry = { id: string; name: string; path: string; license: string; source: string; sizeBytes?: number; importedAt: string; adapter?: string };
+type AiRuntimeStatus = { workerReady: boolean; onnxruntimeInstalled: boolean; availableProviders: string[]; selectedProvider?: string; loadedModelId?: string; loadedModelName?: string; loadedModelAdapter?: string; lastError?: string; lastLatencyMs?: number; lastRtf?: number; enabled: boolean; bypass: boolean };
 
 let aiProc: ChildProcessWithoutNullStreams | null = null;
 let aiRl: readline.Interface | null = null;
@@ -257,12 +258,27 @@ function loadAiModels(): AiModelEntry[] {
   try { const raw = fs.readFileSync(aiStorePath(), 'utf-8'); const data = JSON.parse(raw); return Array.isArray(data) ? data : []; } catch { return []; }
 }
 function saveAiModels(items: AiModelEntry[]) { fs.mkdirSync(path.dirname(aiStorePath()), { recursive: true }); fs.writeFileSync(aiStorePath(), JSON.stringify(items, null, 2), 'utf-8'); }
-function getPythonPath() { return process.env.AMARSOUND_PYTHON || 'python'; }
+function getPythonPath() {
+  if (process.env.AMARSOUND_PYTHON && fs.existsSync(process.env.AMARSOUND_PYTHON)) return process.env.AMARSOUND_PYTHON;
+  // Prefer project venv for reproducible runtime
+  const venvPy = path.join(app.getAppPath(), 'ai', '.venv', 'Scripts', 'python.exe');
+  if (fs.existsSync(venvPy)) return venvPy;
+  return process.env.AMARSOUND_PYTHON || 'python';
+}
 function getAiWorkerScript() {
   const dev = path.join(app.getAppPath(), 'ai', 'inference_worker.py');
   if (fs.existsSync(dev)) return dev;
   const prod = path.join(process.resourcesPath, 'ai', 'inference_worker.py');
   return prod;
+}
+function getBaseModelsDir() {
+  const env = process.env.AMARSOUND_AI_BASE_MODELS_DIR;
+  if (env && fs.existsSync(env)) return env;
+  const appDir = path.join(app.getAppPath(), 'ai', 'models', 'base');
+  if (fs.existsSync(appDir)) return appDir;
+  const userDir = path.join(app.getPath('userData'), 'ai-base-models');
+  fs.mkdirSync(userDir, { recursive: true });
+  return userDir;
 }
 function rejectAllAiPending(err: Error) { for (const [id, p] of aiPending) { clearTimeout(p.timer); p.reject(err); aiPending.delete(id); } }
 function handleAiLine(line: string) {
@@ -282,7 +298,7 @@ async function ensureAiWorker(): Promise<void> {
     const proc = spawn(py, [script], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     aiProc = proc;
     let settled = false;
-    const timeout = setTimeout(() => { if (settled) return; settled = true; reject(new Error('AI worker startup timed out. Is Python installed?')); }, 8000);
+    const timeout = setTimeout(() => { if (settled) return; settled = true; reject(new Error(`AI worker startup timed out. Is Python installed? (tried: ${py})`)); }, 10000);
     aiRl = readline.createInterface({ input: proc.stdout });
     aiRl.on('line', (line) => { if (!settled) { try { const msg = JSON.parse(line); if (msg?.type === 'ready') { settled = true; clearTimeout(timeout); aiStatus.workerReady = true; resolve(); return; } } catch {} } handleAiLine(line); });
     proc.stderr.on('data', (d) => { const t = String(d).trim(); if (t) aiStatus.lastError = t.slice(0, 500); });
@@ -352,7 +368,6 @@ function registerIpcHandlers(): void {
       const inputDeviceId = typeof payload?.inputDeviceId === 'string' ? payload.inputDeviceId : '';
       const outputDeviceId = typeof payload?.outputDeviceId === 'string' ? payload.outputDeviceId : '';
       const monitorOutputDeviceId = typeof payload?.monitorOutputDeviceId === 'string' ? payload.monitorOutputDeviceId : '';
-      // Basic validation: allow empty string (system default) or known-shaped IDs.
       if (inputDeviceId.length > 500 || outputDeviceId.length > 500 || monitorOutputDeviceId.length > 500) {
         return { ok: false, error: 'Invalid device ID.' };
       }
@@ -442,13 +457,12 @@ function registerIpcHandlers(): void {
         missing: !fs.existsSync(filePath),
       };
       items.push(item);
-      // try to preload into engine (WAV only for now)
       if (ext === 'wav') {
         try {
           await ensureEngine();
           const resp = await sendEngineCommand({ cmd: 'soundboardLoad', soundId: item.id, path: filePath }, 10000);
           if (resp?.ok && typeof resp.durationSec === 'number') item.durationSec = resp.durationSec;
-        } catch { /* keep item; playback may fail later with clear error */ }
+        } catch { /* keep item */ }
       }
     }
     saveSoundboardStore(items);
@@ -517,26 +531,32 @@ function registerIpcHandlers(): void {
     return { ok: true, items };
   });
 
-  // ---- AI (prototype/offline) ----
+  // ---- AI (offline conversion) ----
   ipcMain.handle('ai:getStatus', async () => {
     if (!aiProc) {
-      try { await ensureAiWorker(); const r = await sendAiCommand({ cmd: 'providers' }, 5000); if (r?.ok) { aiStatus.onnxruntimeInstalled = !!r.onnxruntimeInstalled; aiStatus.availableProviders = Array.isArray(r.availableProviders) ? r.availableProviders : []; if (r.error) aiStatus.lastError = r.error; } } catch (e) { aiStatus.lastError = e instanceof Error ? e.message : String(e); }
+      try {
+        await ensureAiWorker();
+        const r = await sendAiCommand({ cmd: 'providers' }, 5000);
+        if (r?.ok) { aiStatus.onnxruntimeInstalled = !!r.onnxruntimeInstalled; aiStatus.availableProviders = Array.isArray(r.availableProviders) ? r.availableProviders : []; if (r.error) aiStatus.lastError = r.error; }
+      } catch (e) { aiStatus.lastError = e instanceof Error ? e.message : String(e); }
+    } else {
+      try { const r = await sendAiCommand({ cmd: 'providers' }, 5000); if (r?.ok) { aiStatus.onnxruntimeInstalled = !!r.onnxruntimeInstalled; aiStatus.availableProviders = Array.isArray(r.availableProviders) ? r.availableProviders : []; } } catch {}
     }
     return { ...aiStatus };
   });
   ipcMain.handle('ai:listModels', async () => loadAiModels());
   ipcMain.handle('ai:importModel', async () => {
-    const res = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'ONNX Model', extensions: ['onnx'] }] });
+    const res = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'ONNX Model (RVC v2 or compatible)', extensions: ['onnx'] }] });
     if (res.canceled || !res.filePaths[0]) return { ok: true, models: loadAiModels() };
     const filePath = res.filePaths[0];
     const st = fs.existsSync(filePath) ? fs.statSync(filePath) : null;
-    const entry = { id: `ai_${Date.now()}`, name: path.basename(filePath, path.extname(filePath)), path: filePath, license: 'Unknown (user-provided - verify before use)', source: 'Local import', sizeBytes: st?.size, importedAt: new Date().toISOString() };
+    const entry: AiModelEntry = { id: `ai_${Date.now()}`, name: path.basename(filePath, path.extname(filePath)), path: filePath, license: 'Unknown (user-provided - verify before use)', source: 'Local import', sizeBytes: st?.size, importedAt: new Date().toISOString() };
     const items = loadAiModels(); items.push(entry); saveAiModels(items);
     return { ok: true, models: items };
   });
   ipcMain.handle('ai:removeModel', async (_evt, id: unknown) => {
     const modelId = typeof id === 'string' ? id : '';
-    if (aiStatus.loadedModelId === modelId) { try { await ensureAiWorker(); await sendAiCommand({ cmd: 'unload_model' }, 5000); } catch {} aiStatus.loadedModelId = undefined; aiStatus.loadedModelName = undefined; }
+    if (aiStatus.loadedModelId === modelId) { try { await ensureAiWorker(); await sendAiCommand({ cmd: 'unload_model' }, 5000); } catch {} aiStatus.loadedModelId = undefined; aiStatus.loadedModelName = undefined; aiStatus.loadedModelAdapter = undefined; }
     saveAiModels(loadAiModels().filter((m: any) => m.id !== modelId));
     return { ok: true };
   });
@@ -550,21 +570,73 @@ function registerIpcHandlers(): void {
       await ensureAiWorker();
       const p = await sendAiCommand({ cmd: 'providers' }, 5000);
       if (p?.ok) { aiStatus.onnxruntimeInstalled = !!p.onnxruntimeInstalled; aiStatus.availableProviders = Array.isArray(p.availableProviders) ? p.availableProviders : []; }
-      const r = await sendAiCommand({ cmd: 'load_model', model_path: model.path, preferred_provider: preferredProvider }, 30000);
-      if (!r?.ok) { aiStatus.lastError = r?.error || 'Failed to load model.'; return { ok: false, error: aiStatus.lastError }; }
-      aiStatus.loadedModelId = model.id; aiStatus.loadedModelName = model.name; aiStatus.selectedProvider = r.provider; aiStatus.lastError = undefined;
-      return { ok: true, provider: r.provider, inputs: r.inputs, outputs: r.outputs };
+      const r = await sendAiCommand({ cmd: 'load_model', model_path: model.path, preferred_provider: preferredProvider, base_models_dir: getBaseModelsDir() }, 60000);
+      if (!r?.ok) { aiStatus.lastError = r?.error || 'Failed to load model.'; return { ok: false, error: aiStatus.lastError, details: r?.trace }; }
+      aiStatus.loadedModelId = model.id; aiStatus.loadedModelName = model.name; aiStatus.selectedProvider = r.provider; aiStatus.loadedModelAdapter = r.adapter; aiStatus.lastError = undefined;
+      // persist detected adapter
+      const items = loadAiModels(); const it = items.find((m:any)=>m.id===model.id); if (it) { it.adapter = r.adapter; saveAiModels(items); }
+      return { ok: true, provider: r.provider, inputs: r.inputs, outputs: r.outputs, adapter: r.adapter, modelInfo: r.modelInfo };
     } catch (e) { const msg = e instanceof Error ? e.message : String(e); aiStatus.lastError = msg; return { ok: false, error: msg }; }
   });
   ipcMain.handle('ai:unloadModel', async () => {
     try { if (aiProc) await sendAiCommand({ cmd: 'unload_model' }, 5000); } catch {}
-    aiStatus.loadedModelId = undefined; aiStatus.loadedModelName = undefined; aiStatus.selectedProvider = undefined;
+    aiStatus.loadedModelId = undefined; aiStatus.loadedModelName = undefined; aiStatus.selectedProvider = undefined; aiStatus.loadedModelAdapter = undefined;
     return { ok: true };
   });
   ipcMain.handle('ai:setEnabled', async (_evt, payload: any) => {
     aiStatus.enabled = !!payload?.enabled;
     aiStatus.bypass = !!payload?.bypass;
     return { ok: true };
+  });
+  ipcMain.handle('ai:pickInputWav', async () => {
+    const res = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'WAV audio', extensions: ['wav'] }] });
+    if (res.canceled || !res.filePaths[0]) return { ok: true, canceled: true };
+    return { ok: true, path: res.filePaths[0] };
+  });
+  ipcMain.handle('ai:pickOutputWav', async (_evt, suggestedName?: unknown) => {
+    const name = typeof suggestedName === 'string' && suggestedName.trim() ? suggestedName.trim() : 'converted.wav';
+    const res = await dialog.showSaveDialog({ defaultPath: name, filters: [{ name: 'WAV audio', extensions: ['wav'] }] });
+    if (res.canceled || !res.filePath) return { ok: true, canceled: true };
+    return { ok: true, path: res.filePath };
+  });
+  ipcMain.handle('ai:convertWav', async (_evt, payload: any) => {
+    const inputWav = typeof payload?.inputWav === 'string' ? payload.inputWav : '';
+    const outputWav = typeof payload?.outputWav === 'string' ? payload.outputWav : '';
+    const pitchShift = typeof payload?.pitchShift === 'number' ? payload.pitchShift : 0;
+    const f0Method = typeof payload?.f0Method === 'string' ? payload.f0Method : 'auto';
+    const modelId = typeof payload?.modelId === 'string' ? payload.modelId : aiStatus.loadedModelId;
+    if (!inputWav) return { ok: false, error: 'No input WAV selected.' };
+    if (!outputWav) return { ok: false, error: 'No output WAV path selected.' };
+    if (!fs.existsSync(inputWav)) return { ok: false, error: 'Input WAV file not found.' };
+    if (path.resolve(inputWav).toLowerCase() === path.resolve(outputWav).toLowerCase()) return { ok: false, error: 'Output path must be different from input path (source files are never overwritten).' };
+    try {
+      await ensureAiWorker();
+      // ensure model loaded
+      if (modelId && aiStatus.loadedModelId !== modelId) {
+        const model = loadAiModels().find((m: any) => m.id === modelId);
+        if (!model) return { ok: false, error: 'Selected model not found.' };
+        if (!fs.existsSync(model.path)) return { ok: false, error: 'Selected model file is missing on disk.' };
+        const lr = await sendAiCommand({ cmd: 'load_model', model_path: model.path, preferred_provider: aiStatus.selectedProvider, base_models_dir: getBaseModelsDir() }, 60000);
+        if (!lr?.ok) { aiStatus.lastError = lr?.error || 'Failed to load model.'; return { ok: false, error: aiStatus.lastError }; }
+        aiStatus.loadedModelId = model.id; aiStatus.loadedModelName = model.name; aiStatus.selectedProvider = lr.provider; aiStatus.loadedModelAdapter = lr.adapter;
+      }
+      if (!aiStatus.loadedModelId) return { ok: false, error: 'No AI model loaded. Import and load a compatible RVC ONNX model first.' };
+      const r = await sendAiCommand({ cmd: 'convert_wav', input_wav: inputWav, output_wav: outputWav, pitch_shift: pitchShift, f0_method: f0Method }, 10 * 60 * 1000);
+      if (!r?.ok) { aiStatus.lastError = r?.error || 'Conversion failed.'; return { ok: false, error: aiStatus.lastError, details: r?.trace }; }
+      aiStatus.lastLatencyMs = typeof r.elapsedMs === 'number' ? r.elapsedMs : undefined;
+      aiStatus.lastRtf = typeof r.rtf === 'number' ? r.rtf : undefined;
+      aiStatus.selectedProvider = r.provider || aiStatus.selectedProvider;
+      return { ok: true, outputWav: r.outputWav, inputDurationSec: r.inputDurationSec, outputDurationSec: r.outputDurationSec, elapsedMs: r.elapsedMs, rtf: r.rtf, provider: r.provider, adapter: r.adapter, note: r.note, inputSampleRate: r.inputSampleRate, outputSampleRate: r.outputSampleRate };
+    } catch (e) { const msg = e instanceof Error ? e.message : String(e); aiStatus.lastError = msg; return { ok: false, error: msg }; }
+  });
+  ipcMain.handle('ai:getModelInfo', async () => {
+    try { await ensureAiWorker(); const r = await sendAiCommand({ cmd: 'model_info' }, 10000); return r; } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  });
+  ipcMain.handle('ai:openModelsFolder', async () => {
+    const dir = getBaseModelsDir();
+    fs.mkdirSync(dir, { recursive: true });
+    await shell.openPath(dir);
+    return { ok: true, path: dir };
   });
   ipcMain.handle('ai:runOfflineTest', async () => {
     try {
@@ -574,20 +646,22 @@ function registerIpcHandlers(): void {
       fs.mkdirSync(tmp, { recursive: true });
       const inWav = path.join(tmp, 'input.wav');
       const outWav = path.join(tmp, 'output.wav');
-      const sr = 16000; const n = sr * 1; const buf = Buffer.alloc(44 + n*2);
+      const sr = 16000; const n = sr * 2; const buf = Buffer.alloc(44 + n*2);
       buf.write('RIFF',0); buf.writeUInt32LE(36 + n*2,4); buf.write('WAVE',8); buf.write('fmt ',12); buf.writeUInt32LE(16,16); buf.writeUInt16LE(1,20); buf.writeUInt16LE(1,22); buf.writeUInt32LE(sr,24); buf.writeUInt32LE(sr*2,28); buf.writeUInt16LE(2,32); buf.writeUInt16LE(16,34); buf.write('data',36); buf.writeUInt32LE(n*2,40);
-      for (let i=0;i<n;i++){ const s=Math.sin(2*Math.PI*220*i/sr)*0.2; buf.writeInt16LE(Math.max(-32768,Math.min(32767,Math.round(s*32767))), 44+i*2); }
+      for (let i=0;i<n;i++){ const t=i/sr; const s=(Math.sin(2*Math.PI*220*t)+0.4*Math.sin(2*Math.PI*440*t))*0.2; buf.writeInt16LE(Math.max(-32768,Math.min(32767,Math.round(s*32767))), 44+i*2); }
       fs.writeFileSync(inWav, buf);
-      const r = await sendAiCommand({ cmd: 'infer_wav', input_wav: inWav, output_wav: outWav }, 120000);
-      if (!r?.ok) { aiStatus.lastError = r?.error || 'Inference failed.'; return { ok: false, error: aiStatus.lastError }; }
+      const r = await sendAiCommand({ cmd: 'convert_wav', input_wav: inWav, output_wav: outWav, pitch_shift: 0, f0_method: 'auto' }, 120000);
+      if (!r?.ok) { aiStatus.lastError = r?.error || 'Inference failed.'; return { ok: false, error: aiStatus.lastError, details: r?.trace }; }
       aiStatus.lastLatencyMs = typeof r.elapsedMs === 'number' ? r.elapsedMs : undefined;
       aiStatus.lastRtf = typeof r.rtf === 'number' ? r.rtf : undefined;
       aiStatus.selectedProvider = r.provider || aiStatus.selectedProvider;
-      return { ok: true, elapsedMs: r.elapsedMs, rtf: r.rtf, provider: r.provider, outputWav: r.outputWav };
+      // basic validation: output exists and differs in size/content
+      let outputValid = false;
+      try { const a = fs.readFileSync(inWav); const b = fs.readFileSync(outWav); outputValid = b.length > 44 && !a.equals(b); } catch {}
+      return { ok: true, elapsedMs: r.elapsedMs, rtf: r.rtf, provider: r.provider, outputWav: r.outputWav, outputValid, note: r.note, adapter: r.adapter, inputDurationSec: r.inputDurationSec, outputDurationSec: r.outputDurationSec };
     } catch (e) { const msg = e instanceof Error ? e.message : String(e); aiStatus.lastError = msg; return { ok: false, error: msg }; }
   });
 }
-
 function stopEngine(): void {
   if (engineProc && engineProc.stdin.writable) {
     try {

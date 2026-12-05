@@ -1,4 +1,4 @@
-export type PageId = 'dashboard' | 'voice-effects' | 'soundboard' | 'ai-voices' | 'audio-settings';
+﻿export type PageId = 'dashboard' | 'voice-effects' | 'soundboard' | 'ai-voices' | 'audio-settings';
 
 export type NavItem = {
   id: PageId;
@@ -114,6 +114,7 @@ export type AiRuntimeStatus = {
   selectedProvider?: string;
   loadedModelId?: string;
   loadedModelName?: string;
+  loadedModelAdapter?: string;
   lastError?: string;
   lastLatencyMs?: number;
   lastRtf?: number;
@@ -129,6 +130,22 @@ export type AiModelEntry = {
   source: string;
   sizeBytes?: number;
   importedAt: string;
+  adapter?: string;
+};
+
+export type AiConvertResult = {
+  ok: boolean;
+  error?: string;
+  outputWav?: string;
+  inputDurationSec?: number;
+  outputDurationSec?: number;
+  elapsedMs?: number;
+  rtf?: number;
+  provider?: string;
+  adapter?: string;
+  note?: string;
+  inputSampleRate?: number;
+  outputSampleRate?: number;
 };
 
 export interface AmarSoundApi {
@@ -151,8 +168,13 @@ export interface AmarSoundApi {
   aiListModels: () => Promise<AiModelEntry[]>;
   aiImportModel: () => Promise<{ ok: boolean; models?: AiModelEntry[]; error?: string }>;
   aiRemoveModel: (id: string) => Promise<{ ok: boolean; error?: string }>;
-  aiLoadModel: (id: string, preferredProvider?: string) => Promise<{ ok: boolean; error?: string; provider?: string; inputs?: any[]; outputs?: any[] }>;
+  aiLoadModel: (id: string, preferredProvider?: string) => Promise<{ ok: boolean; error?: string; provider?: string; inputs?: any[]; outputs?: any[]; adapter?: string; modelInfo?: any }>;
   aiUnloadModel: () => Promise<AudioActionResult>;
   aiSetEnabled: (enabled: boolean, bypass: boolean) => Promise<AudioActionResult>;
   aiRunOfflineTest: () => Promise<{ ok: boolean; error?: string; elapsedMs?: number; rtf?: number; provider?: string; outputWav?: string }>;
+  aiPickInputWav: () => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
+  aiPickOutputWav: (suggestedName?: string) => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
+  aiConvertWav: (payload: { inputWav: string; outputWav: string; modelId?: string; pitchShift?: number; f0Method?: string }) => Promise<AiConvertResult>;
+  aiGetModelInfo: () => Promise<{ ok: boolean; error?: string; modelInfo?: any }>;
+  aiOpenModelsFolder: () => Promise<{ ok: boolean; path?: string; error?: string }>;
 }

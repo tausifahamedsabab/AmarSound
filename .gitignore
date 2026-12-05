@@ -34,3 +34,11 @@ temp/
 
 # Native audio engine build output
 audio/engine/bin/
+
+# Python / AI
+ai/.venv/
+__pycache__/
+*.pyc
+ai/models/base/*.onnx
+ai/models/base/*.bin
+
