@@ -322,6 +322,94 @@ function sendAiCommand(payload: Record<string, unknown>, timeoutMs = 15000): Pro
 }
 async function stopAiWorker() { if (aiProc) { try { await sendAiCommand({ cmd: 'quit' }, 1000); } catch {} try { aiProc.kill(); } catch {} } aiProc = null; aiRl = null; aiStatus.workerReady = false; }
 
+
+// -------------------- Voice profiles (local JSON persistence) --------------------
+type VoiceProfile = {
+  id: string; name: string; schemaVersion: 1; createdAt: string; updatedAt: string;
+  settings: any; aiModelId?: string | null; aiModelName?: string | null; isDefault?: boolean;
+};
+type VoiceProfilesState = { schemaVersion: 1; activeProfileId: string | null; profiles: VoiceProfile[] };
+
+const DEFAULT_DSP_SETTINGS = {
+  enabled: false, pitchSemitones: 0, inputGainDb: 0, outputGainDb: 0, bassDb: 0, trebleDb: 0,
+  robotEnabled: false, robotMix: 0.8, echoEnabled: false, echoMix: 0.25, echoDelayMs: 220, echoFeedback: 0.25,
+  reverbEnabled: false, reverbMix: 0.2,
+};
+
+function profilesStorePath() { return path.join(app.getPath('userData'), 'voice-profiles.json'); }
+function nowIso() { return new Date().toISOString(); }
+function uid(prefix='vp') { return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2,8)}`; }
+function clampNum(v: any, def: number, min: number, max: number) { const n = typeof v === 'number' && Number.isFinite(v) ? v : def; return Math.min(max, Math.max(min, n)); }
+function bool(v: any, def: boolean) { return typeof v === 'boolean' ? v : def; }
+function sanitizeSettings(raw: any) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  return {
+    enabled: bool(s.enabled, false),
+    pitchSemitones: Math.round(clampNum(s.pitchSemitones, 0, -12, 12)),
+    inputGainDb: clampNum(s.inputGainDb, 0, -24, 24),
+    outputGainDb: clampNum(s.outputGainDb, 0, -24, 24),
+    bassDb: clampNum(s.bassDb, 0, -12, 12),
+    trebleDb: clampNum(s.trebleDb, 0, -12, 12),
+    robotEnabled: bool(s.robotEnabled, false),
+    robotMix: clampNum(s.robotMix, 0.8, 0, 1),
+    echoEnabled: bool(s.echoEnabled, false),
+    echoMix: clampNum(s.echoMix, 0.25, 0, 1),
+    echoDelayMs: Math.round(clampNum(s.echoDelayMs, 220, 20, 800)),
+    echoFeedback: clampNum(s.echoFeedback, 0.25, 0, 0.85),
+    reverbEnabled: bool(s.reverbEnabled, false),
+    reverbMix: clampNum(s.reverbMix, 0.2, 0, 1),
+  };
+}
+function makeDefaultProfile(): VoiceProfile {
+  return { id: 'default_clean', name: 'Default (Clean)', schemaVersion: 1, createdAt: nowIso(), updatedAt: nowIso(), settings: { ...DEFAULT_DSP_SETTINGS }, isDefault: true, aiModelId: null, aiModelName: null };
+}
+function sanitizeProfile(raw: any): VoiceProfile | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 60) : null;
+  if (!name) return null;
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 100) : uid();
+  return {
+    id,
+    name,
+    schemaVersion: 1,
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso(),
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : nowIso(),
+    settings: sanitizeSettings(raw.settings),
+    aiModelId: typeof raw.aiModelId === 'string' ? raw.aiModelId : null,
+    aiModelName: typeof raw.aiModelName === 'string' ? raw.aiModelName : null,
+    isDefault: !!raw.isDefault || id === 'default_clean',
+  };
+}
+function normalizeProfilesState(raw: any): VoiceProfilesState {
+  const profilesRaw = Array.isArray(raw?.profiles) ? raw.profiles : [];
+  const profiles: VoiceProfile[] = [];
+  const seen = new Set<string>();
+  for (const item of profilesRaw) {
+    const p = sanitizeProfile(item);
+    if (!p || seen.has(p.id)) continue;
+    seen.add(p.id);
+    profiles.push(p);
+  }
+  if (!profiles.find(p => p.id === 'default_clean')) profiles.unshift(makeDefaultProfile());
+  // ensure only one default_clean marked default
+  for (const p of profiles) p.isDefault = p.id === 'default_clean';
+  const active = typeof raw?.activeProfileId === 'string' && profiles.some(p => p.id === raw.activeProfileId) ? raw.activeProfileId : 'default_clean';
+  return { schemaVersion: 1, activeProfileId: active, profiles };
+}
+function loadProfilesState(): VoiceProfilesState {
+  try {
+    const raw = fs.readFileSync(profilesStorePath(), 'utf-8');
+    return normalizeProfilesState(JSON.parse(raw));
+  } catch {
+    const state = { schemaVersion: 1, activeProfileId: 'default_clean', profiles: [makeDefaultProfile()] } as VoiceProfilesState;
+    saveProfilesState(state);
+    return state;
+  }
+}
+function saveProfilesState(state: VoiceProfilesState) {
+  fs.mkdirSync(path.dirname(profilesStorePath()), { recursive: true });
+  fs.writeFileSync(profilesStorePath(), JSON.stringify(normalizeProfilesState(state), null, 2), 'utf-8');
+}
 function registerIpcHandlers(): void {
   ipcMain.handle('app:getVersion', () => app.getVersion());
   ipcMain.handle('app:getPlatform', () => process.platform);
@@ -535,6 +623,107 @@ function registerIpcHandlers(): void {
     return { ok: true, items };
   });
 
+
+  // ---- Voice profiles ----
+  ipcMain.handle('profiles:list', async () => loadProfilesState());
+  ipcMain.handle('profiles:save', async (_evt, payload: any) => {
+    const state = loadProfilesState();
+    const name = typeof payload?.name === 'string' ? payload.name.trim().slice(0, 60) : '';
+    if (!name) return { ok: false, error: 'Profile name is required.' };
+    const id = typeof payload?.id === 'string' && payload.id ? payload.id : uid();
+    const existing = state.profiles.find(p => p.id === id);
+    if (id === 'default_clean' && existing) {
+      // allow updating settings/name? keep name stable
+      existing.name = 'Default (Clean)';
+      existing.settings = sanitizeSettings(payload?.settings);
+      existing.aiModelId = typeof payload?.aiModelId === 'string' ? payload.aiModelId : null;
+      existing.aiModelName = typeof payload?.aiModelName === 'string' ? payload.aiModelName : null;
+      existing.updatedAt = nowIso();
+      saveProfilesState(state); return { ok: true, state: loadProfilesState() };
+    }
+    const profile: VoiceProfile = {
+      id, name, schemaVersion: 1,
+      createdAt: existing?.createdAt || nowIso(),
+      updatedAt: nowIso(),
+      settings: sanitizeSettings(payload?.settings),
+      aiModelId: typeof payload?.aiModelId === 'string' ? payload.aiModelId : null,
+      aiModelName: typeof payload?.aiModelName === 'string' ? payload.aiModelName : null,
+      isDefault: false,
+    };
+    const idx = state.profiles.findIndex(p => p.id === id);
+    if (idx >= 0) state.profiles[idx] = profile; else state.profiles.push(profile);
+    state.activeProfileId = id;
+    saveProfilesState(state);
+    return { ok: true, state: loadProfilesState() };
+  });
+  ipcMain.handle('profiles:delete', async (_evt, id: unknown) => {
+    const pid = typeof id === 'string' ? id : '';
+    if (!pid) return { ok: false, error: 'Invalid profile id.' };
+    if (pid === 'default_clean') return { ok: false, error: 'Default profile cannot be deleted.' };
+    const state = loadProfilesState();
+    state.profiles = state.profiles.filter(p => p.id !== pid);
+    if (state.activeProfileId === pid) state.activeProfileId = 'default_clean';
+    saveProfilesState(state);
+    return { ok: true, state: loadProfilesState() };
+  });
+  ipcMain.handle('profiles:duplicate', async (_evt, id: unknown) => {
+    const pid = typeof id === 'string' ? id : '';
+    const state = loadProfilesState();
+    const src = state.profiles.find(p => p.id === pid);
+    if (!src) return { ok: false, error: 'Profile not found.' };
+    const copy: VoiceProfile = { ...src, id: uid(), name: `${src.name} (Copy)`.slice(0,60), isDefault: false, createdAt: nowIso(), updatedAt: nowIso() };
+    state.profiles.push(copy); state.activeProfileId = copy.id;
+    saveProfilesState(state);
+    return { ok: true, state: loadProfilesState() };
+  });
+  ipcMain.handle('profiles:setActive', async (_evt, id: unknown) => {
+    const pid = typeof id === 'string' ? id : '';
+    const state = loadProfilesState();
+    if (!state.profiles.some(p => p.id === pid)) return { ok: false, error: 'Profile not found.' };
+    state.activeProfileId = pid; saveProfilesState(state);
+    return { ok: true, state: loadProfilesState() };
+  });
+  ipcMain.handle('profiles:export', async (_evt, id: unknown) => {
+    const pid = typeof id === 'string' ? id : '';
+    const state = loadProfilesState();
+    const profile = state.profiles.find(p => p.id === pid);
+    if (!profile) return { ok: false, error: 'Profile not found.' };
+    const res = await dialog.showSaveDialog({ defaultPath: `${profile.name.replace(/[^a-z0-9-_ ]/gi,'_')}.amarsound-profile.json`, filters: [{ name: 'AmarSound Profile', extensions: ['json'] }] });
+    if (res.canceled || !res.filePath) return { ok: true, canceled: true };
+    const payload = { format: 'amarsound-voice-profile', schemaVersion: 1, exportedAt: nowIso(), profile: { ...profile, isDefault: false } };
+    fs.writeFileSync(res.filePath, JSON.stringify(payload, null, 2), 'utf-8');
+    return { ok: true, path: res.filePath };
+  });
+  ipcMain.handle('profiles:import', async () => {
+    const res = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'AmarSound Profile', extensions: ['json'] }] });
+    if (res.canceled || !res.filePaths[0]) return { ok: true, canceled: true };
+    let raw: any;
+    try { raw = JSON.parse(fs.readFileSync(res.filePaths[0], 'utf-8')); } catch { return { ok: false, error: 'Invalid JSON file.' }; }
+    const candidate = raw?.profile && raw?.format === 'amarsound-voice-profile' ? raw.profile : raw;
+    const prof = sanitizeProfile(candidate);
+    if (!prof) return { ok: false, error: 'Invalid profile file (missing name/settings).' };
+    // never overwrite existing by id; create new id on import
+    prof.id = uid(); prof.isDefault = false; prof.createdAt = nowIso(); prof.updatedAt = nowIso();
+    prof.name = prof.name.slice(0, 60);
+    const state = loadProfilesState();
+    // avoid name collision by appending suffix
+    if (state.profiles.some(p => p.name.toLowerCase() === prof.name.toLowerCase())) prof.name = `${prof.name} (Imported)`.slice(0,60);
+    state.profiles.push(prof); state.activeProfileId = prof.id;
+    saveProfilesState(state);
+    return { ok: true, state: loadProfilesState() };
+  });
+  ipcMain.handle('profiles:resetDefaults', async () => {
+    const state = loadProfilesState();
+    const def = state.profiles.find(p => p.id === 'default_clean') || makeDefaultProfile();
+    def.settings = { ...DEFAULT_DSP_SETTINGS };
+    def.name = 'Default (Clean)';
+    def.updatedAt = nowIso();
+    def.aiModelId = null; def.aiModelName = null; def.isDefault = true;
+    if (!state.profiles.find(p => p.id === 'default_clean')) state.profiles.unshift(def);
+    state.activeProfileId = 'default_clean';
+    saveProfilesState(state);
+    return { ok: true, state: loadProfilesState() };
+  });
   // ---- AI (offline conversion) ----
   ipcMain.handle('ai:getStatus', async () => {
     if (!aiProc) {

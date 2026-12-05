@@ -1,4 +1,4 @@
-﻿import type { AudioActionResult, AudioDeviceList, AudioEngineStatus, AiConvertResult } from '@/types';
+import type { AudioActionResult, AudioDeviceList, AudioEngineStatus, AiConvertResult } from '@/types';
 
 /**
  * Renderer-side service for talking to the desktop shell / native audio engine.
@@ -71,6 +71,15 @@ export async function aiConvertWav(payload: { inputWav: string; outputWav: strin
 }
 export async function aiGetModelInfo() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.aiGetModelInfo(); }
 export async function aiOpenModelsFolder() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.aiOpenModelsFolder(); }
+
+export async function profilesList() { if (!window.amarSound) return { schemaVersion: 1, activeProfileId: null, profiles: [] }; return window.amarSound.profilesList(); }
+export async function profilesSave(profile: any) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.profilesSave(profile); }
+export async function profilesDelete(id: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.profilesDelete(id); }
+export async function profilesDuplicate(id: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.profilesDuplicate(id); }
+export async function profilesSetActive(id: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.profilesSetActive(id); }
+export async function profilesExport(id: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.profilesExport(id); }
+export async function profilesImport() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.profilesImport(); }
+export async function profilesResetDefaults() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.profilesResetDefaults(); }
 
 export async function getAppVersion(): Promise<string> {
   if (!window.amarSound) return 'dev (browser preview)';

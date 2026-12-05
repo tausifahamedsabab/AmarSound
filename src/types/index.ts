@@ -1,4 +1,4 @@
-﻿export type PageId = 'dashboard' | 'voice-effects' | 'soundboard' | 'ai-voices' | 'audio-settings';
+export type PageId = 'dashboard' | 'voice-effects' | 'soundboard' | 'ai-voices' | 'audio-settings';
 
 export type NavItem = {
   id: PageId;
@@ -148,6 +148,24 @@ export type AiConvertResult = {
   outputSampleRate?: number;
 };
 
+export type VoiceProfile = {
+  id: string;
+  name: string;
+  schemaVersion: 1;
+  createdAt: string;
+  updatedAt: string;
+  settings: AudioEffectsSettings;
+  aiModelId?: string | null;
+  aiModelName?: string | null;
+  isDefault?: boolean;
+};
+
+export type VoiceProfilesState = {
+  schemaVersion: 1;
+  activeProfileId: string | null;
+  profiles: VoiceProfile[];
+};
+
 export interface AmarSoundApi {
   getAppVersion: () => Promise<string>;
   getPlatform: () => Promise<string>;
@@ -177,4 +195,12 @@ export interface AmarSoundApi {
   aiConvertWav: (payload: { inputWav: string; outputWav: string; modelId?: string; pitchShift?: number; f0Method?: string }) => Promise<AiConvertResult>;
   aiGetModelInfo: () => Promise<{ ok: boolean; error?: string; modelInfo?: any }>;
   aiOpenModelsFolder: () => Promise<{ ok: boolean; path?: string; error?: string }>;
+  profilesList: () => Promise<VoiceProfilesState>;
+  profilesSave: (profile: { id?: string; name: string; settings: AudioEffectsSettings; aiModelId?: string | null; aiModelName?: string | null }) => Promise<{ ok: boolean; state?: VoiceProfilesState; error?: string }>;
+  profilesDelete: (id: string) => Promise<{ ok: boolean; state?: VoiceProfilesState; error?: string }>;
+  profilesDuplicate: (id: string) => Promise<{ ok: boolean; state?: VoiceProfilesState; error?: string }>;
+  profilesSetActive: (id: string) => Promise<{ ok: boolean; state?: VoiceProfilesState; error?: string }>;
+  profilesExport: (id: string) => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
+  profilesImport: () => Promise<{ ok: boolean; state?: VoiceProfilesState; error?: string; canceled?: boolean }>;
+  profilesResetDefaults: () => Promise<{ ok: boolean; state?: VoiceProfilesState; error?: string }>;
 }

@@ -1,22 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search, SlidersHorizontal, Sparkles } from 'lucide-react';
-import { getAudioEngineStatus, setAudioEffects } from '@/services/audioService';
-import type { AudioEffectsSettings, VoicePreset } from '@/types';
-
-const categories = ['All', 'Popular', 'Character', 'Utility', 'Fun'];
-
-type PresetDef = VoicePreset & { settings: Partial<AudioEffectsSettings> };
-
-const presets: PresetDef[] = [
-  { id: 'clean', name: 'Clean Voice', category: 'Utility', description: 'No effect. Natural passthrough.', enabled: true, isPlaceholder: false, settings: { enabled: false, pitchSemitones: 0, bassDb: 0, trebleDb: 0, robotEnabled: false, echoEnabled: false, reverbEnabled: false, inputGainDb: 0, outputGainDb: 0 } },
-  { id: 'deep', name: 'Deep Voice', category: 'Popular', description: 'Lower pitch for a deeper tone.', enabled: false, isPlaceholder: false, settings: { enabled: true, pitchSemitones: -3, bassDb: 2, trebleDb: -1, robotEnabled: false, echoEnabled: false, reverbEnabled: false } },
-  { id: 'bright', name: 'Bright Voice', category: 'Popular', description: 'A lighter, brighter character.', enabled: false, isPlaceholder: false, settings: { enabled: true, pitchSemitones: 2, bassDb: -1, trebleDb: 3, robotEnabled: false, echoEnabled: false, reverbEnabled: false } },
-  { id: 'radio', name: 'Radio', category: 'Utility', description: 'Broadcast-style EQ and presence.', enabled: false, isPlaceholder: false, settings: { enabled: true, pitchSemitones: 0, bassDb: -2, trebleDb: 4, robotEnabled: false, echoEnabled: false, reverbEnabled: false, inputGainDb: 2 } },
-  { id: 'robot', name: 'Robot', category: 'Character', description: 'Mechanical, synthetic voice texture.', enabled: false, isPlaceholder: false, settings: { enabled: true, pitchSemitones: 0, robotEnabled: true, robotMix: 0.85, echoEnabled: false, reverbEnabled: false, bassDb: 1 } },
-  { id: 'echo', name: 'Echo', category: 'Fun', description: 'Spacious echo for dramatic effect.', enabled: false, isPlaceholder: false, settings: { enabled: true, pitchSemitones: 0, echoEnabled: true, echoMix: 0.3, echoDelayMs: 260, echoFeedback: 0.3, reverbEnabled: false, robotEnabled: false } },
-  { id: 'reverb', name: 'Hall Reverb', category: 'Character', description: 'Roomy reverb effect.', enabled: false, isPlaceholder: false, settings: { enabled: true, pitchSemitones: 0, reverbEnabled: true, reverbMix: 0.25, echoEnabled: false, robotEnabled: false } },
-  { id: 'stage', name: 'Stage', category: 'Utility', description: 'Louder, clearer presence.', enabled: false, isPlaceholder: false, settings: { enabled: true, pitchSemitones: 0, bassDb: 1, trebleDb: 2, inputGainDb: 2, outputGainDb: 1, reverbEnabled: true, reverbMix: 0.08 } },
-];
+import { Copy, Download, Plus, RotateCcw, Save, Search, SlidersHorizontal, Sparkles, Trash2, Upload } from 'lucide-react';
+import { getAudioEngineStatus, profilesDelete, profilesDuplicate, profilesExport, profilesImport, profilesList, profilesResetDefaults, profilesSave, profilesSetActive, setAudioEffects } from '@/services/audioService';
+import type { AudioEffectsSettings, VoiceProfile } from '@/types';
 
 const defaultSettings: AudioEffectsSettings = {
   enabled: false,
@@ -35,21 +20,42 @@ const defaultSettings: AudioEffectsSettings = {
   reverbMix: 0.2,
 };
 
+const categories = ['All', 'Custom', 'Built-in'];
+
 export function VoiceEffects() {
   const [activeCategory, setActiveCategory] = useState('All');
   const [search, setSearch] = useState('');
-  const [selectedPreset, setSelectedPreset] = useState('clean');
+  const [profiles, setProfiles] = useState<VoiceProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string>('default_clean');
+  const [selectedProfileId, setSelectedProfileId] = useState<string>('default_clean');
+  const [profileName, setProfileName] = useState('Default (Clean)');
   const [settings, setSettings] = useState<AudioEffectsSettings>(defaultSettings);
   const [engineConnected, setEngineConnected] = useState(false);
   const [engineRunning, setEngineRunning] = useState(false);
   const [statusMsg, setStatusMsg] = useState('Checking audio engine...');
   const [applyError, setApplyError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
 
-  const filtered = presets.filter((p) => {
-    const matchesCategory = activeCategory === 'All' || p.category === activeCategory;
-    const matchesSearch = p.name.toLowerCase().includes(search.toLowerCase());
-    return matchesCategory && matchesSearch;
-  });
+  const selectedProfile = useMemo(() => profiles.find((p) => p.id === selectedProfileId) || null, [profiles, selectedProfileId]);
+
+  const loadProfiles = async (keepSelection = true) => {
+    const state = await profilesList();
+    const list = (state.profiles || []) as VoiceProfile[];
+    setProfiles(list);
+    const active = state.activeProfileId || list[0]?.id || 'default_clean';
+    setActiveProfileId(active);
+    const sel = keepSelection && selectedProfileId && list.some(p => p.id === selectedProfileId) ? selectedProfileId : active;
+    setSelectedProfileId(sel);
+    const p = list.find(x => x.id === sel) || list[0];
+    if (p) {
+      setProfileName(p.name);
+      if (!dirty) setSettings({ ...defaultSettings, ...(p.settings || {}) });
+    }
+  };
+
+  useEffect(() => { void loadProfiles(false); }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -82,26 +88,77 @@ export function VoiceEffects() {
     return () => { cancelled = true; };
   }, [settings]);
 
-  const update = (patch: Partial<AudioEffectsSettings>) => setSettings((prev) => ({ ...prev, ...patch }));
+  const update = (patch: Partial<AudioEffectsSettings>) => { setSettings((prev) => ({ ...prev, ...patch })); setDirty(true); };
 
-  const applyPreset = (preset: PresetDef) => {
-    setSelectedPreset(preset.id);
-    setSettings((prev) => ({ ...prev, ...defaultSettings, ...preset.settings }));
+  const filtered = profiles.filter((p) => {
+    const matchesSearch = p.name.toLowerCase().includes(search.toLowerCase());
+    const matchesCategory = activeCategory === 'All' || (activeCategory === 'Built-in' ? p.isDefault : !p.isDefault);
+    return matchesSearch && matchesCategory;
+  });
+
+  const applyProfile = async (p: VoiceProfile) => {
+    setSelectedProfileId(p.id);
+    setProfileName(p.name);
+    setSettings({ ...defaultSettings, ...(p.settings || {}) });
+    setDirty(false);
+    setApplyError(null);
+    setNotice(null);
+    // apply to real engine immediately via settings effect; also mark active
+    const res = await profilesSetActive(p.id);
+    if (res.ok && res.state) {
+      setProfiles(res.state.profiles as VoiceProfile[]);
+      setActiveProfileId(res.state.activeProfileId || p.id);
+    }
+    // Explicit apply confirmation
+    const applyRes = await setAudioEffects({ ...defaultSettings, ...(p.settings || {}) });
+    if (!applyRes.ok) setApplyError(applyRes.error || 'Engine rejected profile settings.');
+    else setNotice(`Profile "" applied to the audio engine.`);
   };
 
-  const selectedName = useMemo(() => presets.find((p) => p.id === selectedPreset)?.name ?? 'Custom', [selectedPreset]);
+  const onSave = async () => {
+    const name = profileName.trim();
+    if (!name) { setApplyError('Profile name is required.'); return; }
+    setBusy(true);
+    const res = await profilesSave({ id: selectedProfileId, name, settings, aiModelId: selectedProfile?.aiModelId ?? null, aiModelName: selectedProfile?.aiModelName ?? null });
+    setBusy(false);
+    if (!res.ok || !res.state) { setApplyError(res.error || 'Failed to save profile.'); return; }
+    setProfiles(res.state.profiles as VoiceProfile[]);
+    setActiveProfileId(res.state.activeProfileId || selectedProfileId);
+    setSelectedProfileId(res.state.activeProfileId || selectedProfileId);
+    setDirty(false);
+    setNotice(`Profile "" saved.`);
+  };
+
+  const onSaveAsNew = async () => {
+    const name = profileName.trim() || 'New Profile';
+    setBusy(true);
+    const res = await profilesSave({ name: name === (selectedProfile?.name || '') ? ` (Custom)` : name, settings, aiModelId: selectedProfile?.aiModelId ?? null, aiModelName: selectedProfile?.aiModelName ?? null });
+    setBusy(false);
+    if (!res.ok || !res.state) { setApplyError(res.error || 'Failed to save profile.'); return; }
+    setProfiles(res.state.profiles as VoiceProfile[]);
+    const newId = res.state.activeProfileId || selectedProfileId;
+    setActiveProfileId(newId); setSelectedProfileId(newId);
+    const p = (res.state.profiles as VoiceProfile[]).find(x => x.id === newId);
+    if (p) setProfileName(p.name);
+    setDirty(false);
+    setNotice('New profile created.');
+  };
+
+  const onDuplicate = async () => { if (!selectedProfileId) return; setBusy(true); const res = await profilesDuplicate(selectedProfileId); setBusy(false); if (!res.ok || !res.state) { setApplyError(res.error || 'Duplicate failed.'); return; } setProfiles(res.state.profiles as VoiceProfile[]); const id = res.state.activeProfileId || selectedProfileId; setSelectedProfileId(id); setActiveProfileId(id); const p = (res.state.profiles as VoiceProfile[]).find(x=>x.id===id); if(p){ setProfileName(p.name); setSettings({ ...defaultSettings, ...(p.settings||{}) }); } setDirty(false); setNotice('Profile duplicated.'); };
+  const onDelete = async () => { if (!selectedProfileId) return; if (selectedProfileId === 'default_clean') { setApplyError('Default profile cannot be deleted.'); return; } if (!window.confirm(`Delete profile ""? This cannot be undone.`)) return; setBusy(true); const res = await profilesDelete(selectedProfileId); setBusy(false); if (!res.ok || !res.state) { setApplyError(res.error || 'Delete failed.'); return; } setProfiles(res.state.profiles as VoiceProfile[]); const id = res.state.activeProfileId || 'default_clean'; setSelectedProfileId(id); setActiveProfileId(id); const p = (res.state.profiles as VoiceProfile[]).find(x=>x.id===id); if(p){ setProfileName(p.name); setSettings({ ...defaultSettings, ...(p.settings||{}) }); } setDirty(false); setNotice('Profile deleted.'); };
+  const onExport = async () => { if (!selectedProfileId) return; const res = await profilesExport(selectedProfileId); if (!res.ok) setApplyError(res.error || 'Export failed.'); else if (!res.canceled) setNotice(`Profile exported: `); };
+  const onImport = async () => { setBusy(true); const res = await profilesImport(); setBusy(false); if (!res.ok) { setApplyError(res.error || 'Import failed.'); return; } if (res.canceled) return; if (res.state) { setProfiles(res.state.profiles as VoiceProfile[]); const id = res.state.activeProfileId || selectedProfileId; setSelectedProfileId(id); setActiveProfileId(id); const p = (res.state.profiles as VoiceProfile[]).find(x=>x.id===id); if(p){ setProfileName(p.name); setSettings({ ...defaultSettings, ...(p.settings||{}) }); } setDirty(false); setNotice('Profile imported.'); } };
+  const onResetDefaults = async () => { if (!window.confirm('Restore the Default (Clean) profile settings? This does not delete other profiles.')) return; setBusy(true); const res = await profilesResetDefaults(); setBusy(false); if (!res.ok || !res.state) { setApplyError(res.error || 'Reset failed.'); return; } setProfiles(res.state.profiles as VoiceProfile[]); setActiveProfileId('default_clean'); setSelectedProfileId('default_clean'); const p = (res.state.profiles as VoiceProfile[]).find(x=>x.id==='default_clean'); if (p) { setProfileName(p.name); setSettings({ ...defaultSettings, ...(p.settings||{}) }); } setDirty(false); setNotice('Default profile restored.'); };
+
+  const selectedName = selectedProfile?.name ?? 'Custom';
 
   return (
     <div className="page-stack">
-      <div className={`notice ${applyError ? 'warning' : 'info'}`}>
+      <div className={`notice `}>
         <Sparkles size={16} />
         <span>
-          <strong>{engineConnected ? 'Real DSP controls:' : 'Engine not connected:'}</strong>{' '}
-          {applyError
-            ? applyError
-            : engineConnected
-              ? `Changes are sent to the native WASAPI DSP engine. ${engineRunning ? 'Passthrough is running.' : 'Start passthrough in Audio Settings to hear processed audio.'}`
-              : statusMsg}
+          <strong>{applyError ? 'Profile/engine error:' : (engineConnected ? 'Voice profiles:' : 'Engine not connected:')}</strong>{' '}
+          {applyError ? applyError : (notice || (engineConnected ? `Profiles apply real DSP settings to the native engine. ` : statusMsg))}
         </span>
       </div>
 
@@ -109,12 +166,12 @@ export function VoiceEffects() {
         <section className="card">
           <div className="card-header-row">
             <div>
-              <h3 className="card-title">Preset library</h3>
-              <p className="card-subtitle">Choose a voice style (applies real DSP parameters)</p>
+              <h3 className="card-title">Voice profiles</h3>
+              <p className="card-subtitle">Save, manage, and apply real DSP parameter profiles</p>
             </div>
             <div className="search-input">
               <Search size={15} />
-              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search presets" aria-label="Search presets" />
+              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search profiles" aria-label="Search profiles" />
             </div>
           </div>
 
@@ -126,22 +183,36 @@ export function VoiceEffects() {
             ))}
           </div>
 
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+            <input value={profileName} onChange={(e) => { setProfileName(e.target.value); setDirty(true); }} placeholder="Profile name" aria-label="Profile name" style={{ minWidth: 220 }} />
+            <button className="secondary-button" onClick={() => void onSave()} disabled={busy}><Save size={14} /> Save</button>
+            <button className="secondary-button" onClick={() => void onSaveAsNew()} disabled={busy}><Plus size={14} /> Save as new</button>
+            <button className="secondary-button" onClick={() => void onDuplicate()} disabled={busy}><Copy size={14} /> Duplicate</button>
+            <button className="secondary-button" onClick={() => void onDelete()} disabled={busy || selectedProfileId === 'default_clean'}><Trash2 size={14} /> Delete</button>
+            <button className="secondary-button" onClick={() => void onImport()} disabled={busy}><Upload size={14} /> Import</button>
+            <button className="secondary-button" onClick={() => void onExport()} disabled={busy}><Download size={14} /> Export</button>
+            <button className="secondary-button" onClick={() => void onResetDefaults()} disabled={busy}><RotateCcw size={14} /> Restore default</button>
+          </div>
+
           <div className="preset-grid">
-            {filtered.map((preset) => (
-              <button key={preset.id} className={`preset-card ${selectedPreset === preset.id ? 'selected' : ''}`} onClick={() => applyPreset(preset)}>
+            {filtered.map((p) => (
+              <button key={p.id} className={`preset-card `} onClick={() => void applyProfile(p)}>
                 <div className="preset-top">
-                  <span className="preset-name">{preset.name}</span>
-                  <span className="preset-category">{preset.category}</span>
+                  <span className="preset-name">{p.name}</span>
+                  <span className="preset-category">{p.isDefault ? 'Built-in' : 'Custom'}</span>
                 </div>
-                <p className="preset-desc">{preset.description}</p>
+                <p className="preset-desc">{p.isDefault ? 'Clean passthrough defaults.' : `DSP profile.`}</p>
                 <div className="preset-footer">
-                  <span className={`tiny-badge ${selectedPreset === preset.id ? 'accent' : ''}`}>
-                    {selectedPreset === preset.id ? 'Selected' : 'Preset'}
+                  <span className={`tiny-badge ${activeProfileId === p.id ? 'accent' : ''}`}>
+                    {activeProfileId === p.id ? 'Active' : 'Profile'}
                   </span>
+                  {dirty && selectedProfileId === p.id && <span className="tiny-badge muted-badge">Unsaved changes</span>}
                 </div>
               </button>
             ))}
           </div>
+          <p className="muted small" style={{ marginTop: 10 }}>Profiles are stored locally in app data (
+oice-profiles.json). Import/export uses a JSON file. AI model reference is optional metadata only (no AI model files copied/downloaded).</p>
         </section>
 
         <section className="card">
@@ -226,8 +297,8 @@ export function VoiceEffects() {
 
           <div className="divider" />
           <p className="muted small">
-            Selected preset: <strong className="text-soft">{selectedName}</strong>. Formant shifting is not implemented in this milestone.
-            For safety, use headphones and low volume when testing live passthrough.
+            Selected profile: <strong className="text-soft">{selectedName}</strong>{dirty ? ' (unsaved changes)' : ''}. 
+            Saved settings: DSP parameters shown above (pitch/gain/EQ/robot/echo/reverb + enabled states). AI model reference is optional metadata only and does not enable unverified live AI conversion.
           </p>
         </section>
       </div>

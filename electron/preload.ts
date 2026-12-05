@@ -1,4 +1,4 @@
-﻿import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer } from 'electron';
 
 export type AudioEngineStatus = {
   connected: boolean;
@@ -76,6 +76,14 @@ const amarSoundApi = {
   aiConvertWav: (payload: { inputWav: string; outputWav: string; modelId?: string; pitchShift?: number; f0Method?: string }) => ipcRenderer.invoke('ai:convertWav', payload),
   aiGetModelInfo: () => ipcRenderer.invoke('ai:getModelInfo'),
   aiOpenModelsFolder: () => ipcRenderer.invoke('ai:openModelsFolder'),
+  profilesList: () => ipcRenderer.invoke('profiles:list'),
+  profilesSave: (profile: any) => ipcRenderer.invoke('profiles:save', profile),
+  profilesDelete: (id: string) => ipcRenderer.invoke('profiles:delete', id),
+  profilesDuplicate: (id: string) => ipcRenderer.invoke('profiles:duplicate', id),
+  profilesSetActive: (id: string) => ipcRenderer.invoke('profiles:setActive', id),
+  profilesExport: (id: string) => ipcRenderer.invoke('profiles:export', id),
+  profilesImport: () => ipcRenderer.invoke('profiles:import'),
+  profilesResetDefaults: () => ipcRenderer.invoke('profiles:resetDefaults'),
 };
 
 contextBridge.exposeInMainWorld('amarSound', amarSoundApi);
