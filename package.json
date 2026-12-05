@@ -21,7 +21,9 @@
     "dist": "npm run build && electron-builder --win --x64",
     "dist:win": "npm run build && electron-builder --win nsis portable --x64",
     "dist:portable": "npm run build && electron-builder --win portable --x64",
-    "pack": "npm run build && electron-builder --dir --win --x64"
+    "pack": "npm run build && electron-builder --dir --win --x64",
+    "test:dsp": "node -e \"require('fs').mkdirSync('audio/engine/bin',{recursive:true})\" && g++ -std=c++17 -O2 -o audio/engine/bin/dsp_test.exe audio/engine/src/dsp_test.cpp && .\\audio\\engine\\bin\\dsp_test.exe",
+    "test": "npm run typecheck && npm run test:dsp"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
