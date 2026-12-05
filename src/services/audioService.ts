@@ -81,6 +81,16 @@ export async function profilesExport(id: string) { if (!window.amarSound) return
 export async function profilesImport() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.profilesImport(); }
 export async function profilesResetDefaults() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.profilesResetDefaults(); }
 
+export async function recordPickPath(suggestedName?: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.recordPickPath(suggestedName); }
+export async function recordStart(payload: { path: string; source: string; bitDepth?: number }) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.recordStart(payload); }
+export async function recordPause() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.recordPause(); }
+export async function recordResume() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.recordResume(); }
+export async function recordStop() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.recordStop(); }
+export async function recordStatus() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.recordStatus(); }
+export async function recordHistoryList() { if (!window.amarSound) return []; return window.amarSound.recordHistoryList(); }
+export async function recordHistoryOpenFolder(filePath: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.recordHistoryOpenFolder(filePath); }
+export async function recordHistoryDeleteEntry(id: string) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.recordHistoryDeleteEntry(id); }
+
 export async function getAppVersion(): Promise<string> {
   if (!window.amarSound) return 'dev (browser preview)';
   return window.amarSound.getAppVersion();

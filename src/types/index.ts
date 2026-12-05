@@ -166,6 +166,33 @@ export type VoiceProfilesState = {
   profiles: VoiceProfile[];
 };
 
+export type RecordingStatus = {
+  active: boolean;
+  paused: boolean;
+  framesWritten?: number;
+  framesDropped?: number;
+  source?: string;
+  sampleRate?: number;
+  channels?: number;
+  bitDepth?: number;
+  lastError?: string;
+  elapsedSec?: number;
+  path?: string;
+};
+
+export type RecordingHistoryEntry = {
+  id: string;
+  path: string;
+  fileName: string;
+  source: string;
+  createdAt: string;
+  durationSec?: number;
+  sizeBytes?: number;
+  sampleRate?: number;
+  channels?: number;
+  bitDepth?: number;
+};
+
 export interface AmarSoundApi {
   getAppVersion: () => Promise<string>;
   getPlatform: () => Promise<string>;
@@ -203,4 +230,13 @@ export interface AmarSoundApi {
   profilesExport: (id: string) => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
   profilesImport: () => Promise<{ ok: boolean; state?: VoiceProfilesState; error?: string; canceled?: boolean }>;
   profilesResetDefaults: () => Promise<{ ok: boolean; state?: VoiceProfilesState; error?: string }>;
+  recordPickPath: (suggestedName?: string) => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
+  recordStart: (payload: { path: string; source: string; bitDepth?: number }) => Promise<{ ok: boolean; error?: string; sampleRate?: number; channels?: number; bitDepth?: number; source?: string }>;
+  recordPause: () => Promise<{ ok: boolean; error?: string }>;
+  recordResume: () => Promise<{ ok: boolean; error?: string }>;
+  recordStop: () => Promise<{ ok: boolean; error?: string; framesWritten?: number; framesDropped?: number; entry?: RecordingHistoryEntry }>;
+  recordStatus: () => Promise<{ ok: boolean; status?: RecordingStatus; error?: string }>;
+  recordHistoryList: () => Promise<RecordingHistoryEntry[]>;
+  recordHistoryOpenFolder: (filePath: string) => Promise<{ ok: boolean; error?: string }>;
+  recordHistoryDeleteEntry: (id: string) => Promise<{ ok: boolean; error?: string }>;
 }

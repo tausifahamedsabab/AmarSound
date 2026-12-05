@@ -22,6 +22,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <filesystem>
 
 #pragma comment(lib, "ole32.lib")
 
@@ -458,6 +459,51 @@ struct SoundboardState {
     std::atomic<bool> routeToMonitor{true};
 };
 
+struct RecordingState {
+    std::atomic<bool> active{false};
+    std::atomic<bool> paused{false};
+    std::atomic<bool> stopRequested{false};
+    std::atomic<uint64_t> framesWritten{0};
+    std::atomic<uint64_t> framesDropped{0};
+    std::mutex mu;
+    std::string path;
+    std::string source; // mic_raw, mic_processed, soundboard, final_mix
+    int sampleRate = 48000;
+    int channels = 2;
+    int bitDepth = 16; // 16 or 32
+    std::vector<float> queue; // interleaved float samples
+    size_t qRead = 0;
+    size_t qWrite = 0;
+    size_t qCount = 0; // samples
+    std::thread writer;
+    std::atomic<bool> writerRunning{false};
+    std::string lastError;
+};
+
+static bool writeWavHeader(FILE* f, int sampleRate, int channels, int bitDepth, uint32_t dataBytes) {
+    if (!f) return false;
+    uint16_t audioFormat = (bitDepth == 32) ? 3 : 1; // 3=float32, 1=PCM
+    uint16_t blockAlign = (uint16_t)(channels * (bitDepth / 8));
+    uint32_t byteRate = (uint32_t)sampleRate * blockAlign;
+    uint32_t riffSize = 36 + dataBytes;
+    std::fseek(f, 0, SEEK_SET);
+    std::fwrite("RIFF",1,4,f);
+    std::fwrite(&riffSize,4,1,f);
+    std::fwrite("WAVE",1,4,f);
+    std::fwrite("fmt ",1,4,f);
+    uint32_t fmtSize = 16; std::fwrite(&fmtSize,4,1,f);
+    std::fwrite(&audioFormat,2,1,f);
+    std::fwrite((uint16_t*)&channels,2,1,f);
+    uint32_t sr = (uint32_t)sampleRate; std::fwrite(&sr,4,1,f);
+    std::fwrite(&byteRate,4,1,f);
+    std::fwrite(&blockAlign,2,1,f);
+    uint16_t bd = (uint16_t)bitDepth; std::fwrite(&bd,2,1,f);
+    std::fwrite("data",1,4,f);
+    std::fwrite(&dataBytes,4,1,f);
+    return true;
+}
+
+
 struct AudioEngine {
     std::atomic<bool> running{false};
     std::atomic<bool> stopRequested{false};
@@ -470,6 +516,9 @@ struct AudioEngine {
     std::atomic<float> outputLevel{0.0f};
     DspParams dsp;
     SoundboardState soundboard;
+    RecordingState recording;
+    std::atomic<int> activeSampleRate{48000};
+    std::atomic<int> activeChannels{2};
 
     void stop() {
         stopRequested.store(true);
@@ -482,6 +531,151 @@ struct AudioEngine {
 };
 
 AudioEngine g_engine;
+
+static void recordingWriterLoop() {
+    FILE* f = nullptr;
+    std::string path;
+    int sr=48000, ch=2, bd=16;
+    {
+        std::lock_guard<std::mutex> lk(g_engine.recording.mu);
+        path = g_engine.recording.path;
+        sr = g_engine.recording.sampleRate; ch = g_engine.recording.channels; bd = g_engine.recording.bitDepth;
+    }
+    f = std::fopen(path.c_str(), "wb");
+    if (!f) {
+        g_engine.recording.lastError = "Failed to open recording file for writing.";
+        g_engine.recording.active.store(false);
+        g_engine.recording.writerRunning.store(false);
+        emit("{\"type\":\"recording\",\"state\":\"error\",\"message\":\"Failed to open recording file for writing.\"}");
+        return;
+    }
+    writeWavHeader(f, sr, ch, bd, 0);
+    std::vector<float> local;
+    local.reserve(48000);
+    uint64_t dataBytes = 0;
+    const uint64_t maxDataBytes = 0xFFFF0000ull; // practical WAV limit
+    bool diskError = false;
+    while (g_engine.recording.active.load() || g_engine.recording.qCount > 0) {
+        local.clear();
+        {
+            std::lock_guard<std::mutex> lk(g_engine.recording.mu);
+            size_t n = g_engine.recording.qCount;
+            if (n > 48000) n = 48000;
+            local.resize(n);
+            for (size_t i=0;i<n;i++) {
+                local[i] = g_engine.recording.queue[g_engine.recording.qRead];
+                g_engine.recording.qRead = (g_engine.recording.qRead + 1) % g_engine.recording.queue.size();
+            }
+            g_engine.recording.qCount -= n;
+        }
+        if (local.empty()) {
+            if (g_engine.recording.stopRequested.load() && g_engine.recording.qCount == 0) break;
+            Sleep(10);
+            continue;
+        }
+        if (!diskError) {
+            if (bd == 16) {
+                std::vector<int16_t> pcm(local.size());
+                for (size_t i=0;i<local.size();i++) {
+                    float v = clampf(local[i], -1.0f, 1.0f);
+                    pcm[i] = (int16_t)std::lround(v * 32767.0f);
+                }
+                size_t bytes = pcm.size() * sizeof(int16_t);
+                if (dataBytes + bytes > maxDataBytes) { diskError = true; g_engine.recording.lastError = "Recording reached maximum WAV size limit."; }
+                else if (std::fwrite(pcm.data(),1,bytes,f) != bytes) { diskError = true; g_engine.recording.lastError = "Disk write failed while recording."; }
+                else dataBytes += (uint64_t)bytes;
+            } else {
+                size_t bytes = local.size() * sizeof(float);
+                if (dataBytes + bytes > maxDataBytes) { diskError = true; g_engine.recording.lastError = "Recording reached maximum WAV size limit."; }
+                else if (std::fwrite(local.data(),1,bytes,f) != bytes) { diskError = true; g_engine.recording.lastError = "Disk write failed while recording."; }
+                else dataBytes += (uint64_t)bytes;
+            }
+            g_engine.recording.framesWritten.store(dataBytes / (uint64_t)((bd/8) * ch));
+            if (diskError) {
+                emit(std::string("{\"type\":\"recording\",\"state\":\"error\",\"message\":\"") + jsonEscape(g_engine.recording.lastError) + "\"}");
+                g_engine.recording.stopRequested.store(true);
+                g_engine.recording.active.store(false);
+            }
+        }
+    }
+    writeWavHeader(f, sr, ch, bd, (uint32_t)std::min<uint64_t>(dataBytes, 0xFFFFFFFFull));
+    std::fflush(f);
+    std::fclose(f);
+    g_engine.recording.writerRunning.store(false);
+    g_engine.recording.active.store(false);
+    g_engine.recording.paused.store(false);
+    if (!diskError) {
+        emit("{\"type\":\"recording\",\"state\":\"stopped\",\"message\":\"Recording saved.\",\"framesWritten\":" + std::to_string((unsigned long long)g_engine.recording.framesWritten.load()) + "}");
+    }
+}
+
+static bool startRecordingInternal(const std::string& path, const std::string& source, int sampleRate, int channels, int bitDepth, std::string& err) {
+    if (g_engine.recording.active.load() || g_engine.recording.writerRunning.load()) { err = "Recording is already active."; return false; }
+    if (path.empty()) { err = "Output path is required."; return false; }
+    if (bitDepth != 16 && bitDepth != 32) { err = "Only 16-bit PCM and 32-bit float WAV are supported."; return false; }
+    if (channels < 1 || channels > 2) { err = "Only mono/stereo recording is supported."; return false; }
+    if (sampleRate < 8000 || sampleRate > 192000) { err = "Invalid sample rate."; return false; }
+    {
+        // best-effort create parent directory
+        std::string pth = path;
+        size_t pos = pth.find_last_of("\\/");
+        if (pos != std::string::npos) {
+            std::string dir = pth.substr(0, pos);
+            std::wstring wdir = utf8ToWide(dir);
+            CreateDirectoryW(wdir.c_str(), NULL);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_engine.recording.mu);
+        g_engine.recording.path = path;
+        g_engine.recording.source = source.empty() ? "final_mix" : source;
+        g_engine.recording.sampleRate = sampleRate;
+        g_engine.recording.channels = channels;
+        g_engine.recording.bitDepth = bitDepth;
+        size_t cap = (size_t)sampleRate * (size_t)channels * 10; // ~10s
+        g_engine.recording.queue.assign(cap, 0.0f);
+        g_engine.recording.qRead = 0; g_engine.recording.qWrite = 0; g_engine.recording.qCount = 0;
+        g_engine.recording.lastError.clear();
+    }
+    g_engine.recording.framesWritten.store(0);
+    g_engine.recording.framesDropped.store(0);
+    g_engine.recording.stopRequested.store(false);
+    g_engine.recording.paused.store(false);
+    g_engine.recording.active.store(true);
+    g_engine.recording.writerRunning.store(true);
+    g_engine.recording.writer = std::thread(recordingWriterLoop);
+    return true;
+}
+
+static void stopRecordingInternal(bool wait) {
+    if (!g_engine.recording.active.load() && !g_engine.recording.writerRunning.load()) return;
+    g_engine.recording.stopRequested.store(true);
+    g_engine.recording.active.store(false);
+    if (g_engine.recording.writer.joinable()) {
+        if (wait) g_engine.recording.writer.join();
+        else g_engine.recording.writer.detach();
+    }
+}
+
+static void pushRecordingSamples(const float* samples, size_t count) {
+    if (!g_engine.recording.active.load() || g_engine.recording.paused.load()) return;
+    std::lock_guard<std::mutex> lk(g_engine.recording.mu);
+    size_t cap = g_engine.recording.queue.size();
+    if (cap == 0) return;
+    size_t freeSpace = cap - g_engine.recording.qCount;
+    size_t toWrite = count;
+    if (toWrite > freeSpace) {
+        uint64_t droppedFrames = (uint64_t)((toWrite - freeSpace) / std::max(1, g_engine.recording.channels));
+        g_engine.recording.framesDropped.store(g_engine.recording.framesDropped.load() + droppedFrames);
+        toWrite = freeSpace;
+    }
+    for (size_t i=0;i<toWrite;i++) {
+        g_engine.recording.queue[g_engine.recording.qWrite] = samples[i];
+        g_engine.recording.qWrite = (g_engine.recording.qWrite + 1) % cap;
+    }
+    g_engine.recording.qCount += toWrite;
+}
+
 float computePeakFloat(const std::vector<float>& data, int channels) {
     float peak = 0.0f;
     for (float v : data) { float a = std::abs(v); if (a > peak) peak = a; }
@@ -629,6 +823,8 @@ void passthroughLoop(std::string inputId, std::string outputId, std::string moni
     }
 
     g_engine.running.store(true);
+    g_engine.activeSampleRate.store((int)inFmt->nSamplesPerSec);
+    g_engine.activeChannels.store((int)inFmt->nChannels);
     emit("{\"type\":\"status\",\"running\":true,\"message\":\"Audio processing active (native WASAPI DSP engine).\"}");
 
     while (!g_engine.stopRequested.load()) {
@@ -723,6 +919,15 @@ void passthroughLoop(std::string inputId, std::string outputId, std::string moni
                 const bool sbToMonitor = g_engine.soundboard.routeToMonitor.load();
                 static thread_local std::vector<float> monitorScratch;
                 if (monitorScratch.size() < samples) monitorScratch.resize(samples);
+                static thread_local std::vector<float> rawScratch;
+                static thread_local std::vector<float> procScratch;
+                static thread_local std::vector<float> sbScratch;
+                const bool recActiveNow = g_engine.recording.active.load() && !g_engine.recording.paused.load();
+                std::string recSource;
+                if (recActiveNow) { std::lock_guard<std::mutex> lk(g_engine.recording.mu); recSource = g_engine.recording.source; }
+                if (recActiveNow && recSource == "mic_raw") { if (rawScratch.size() < samples) rawScratch.resize(samples); std::copy(scratch.begin(), scratch.begin() + samples, rawScratch.begin()); }
+                if (recActiveNow && recSource == "mic_processed") { if (procScratch.size() < samples) procScratch.resize(samples); }
+                if (recActiveNow && recSource == "soundboard") { if (sbScratch.size() < samples) sbScratch.resize(samples); std::fill(sbScratch.begin(), sbScratch.begin() + samples, 0.0f); }
 
                 float outPeak = 0.0f;
                 for (UINT32 frame = 0; frame < framesToWrite; frame++) {
@@ -790,6 +995,8 @@ void passthroughLoop(std::string inputId, std::string outputId, std::string moni
 
                         // soundboard mix (per routing)
                         float sb = (ch == 0) ? sbL : sbR;
+                        if (recActiveNow && recSource == "mic_processed") { procScratch[idx] = clampf(x * dsp.sOutputGain, -1.0f, 1.0f); }
+                        if (recActiveNow && recSource == "soundboard") { sbScratch[idx] = clampf(sb * dsp.sOutputGain, -1.0f, 1.0f); }
                         float xPrimary = x + (sbToPrimary ? sb : 0.0f);
                         float xMonitor = x + (sbToMonitor ? sb : 0.0f);
 
@@ -849,6 +1056,14 @@ void passthroughLoop(std::string inputId, std::string outputId, std::string moni
                     }
                 }
 
+                // recording tap (non-blocking queue push; drops on overflow)
+                if (recActiveNow) {
+                    if (recSource == "mic_raw") pushRecordingSamples(rawScratch.data(), samples);
+                    else if (recSource == "mic_processed") pushRecordingSamples(procScratch.data(), samples);
+                    else if (recSource == "soundboard") pushRecordingSamples(sbScratch.data(), samples);
+                    else pushRecordingSamples(scratch.data(), samples); // final_mix default
+                }
+
                 g_engine.outputLevel.store(clampf(outPeak, 0.0f, 1.0f));
             } else {
                 // couldn't get buffer; drop capture
@@ -867,6 +1082,7 @@ stop_streams:
     emit("{\"type\":\"status\",\"running\":false,\"message\":\"Audio processing stopped.\"}");
 
 cleanup:
+    stopRecordingInternal(true);
     g_engine.running.store(false);
     g_engine.inputLevel.store(0.0f);
     g_engine.outputLevel.store(0.0f);
@@ -1042,10 +1258,52 @@ int main() {
             { std::lock_guard<std::mutex> lock(g_engine.mu); g_engine.lastError.clear(); g_engine.inputDeviceId = inId; g_engine.outputDeviceId = outId; }
             g_engine.worker = std::thread([inId, outId, monId]() { passthroughLoop(inId, outId, monId); });
             emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Starting audio processing.\"}");
+        } else if (cmd == "recordStart") {
+            std::string path = jsonGetString(line, "path");
+            std::string source = jsonGetString(line, "source");
+            if (source.empty()) source = "final_mix";
+            if (!(source == "final_mix" || source == "mic_raw" || source == "mic_processed" || source == "soundboard")) {
+                emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"Unsupported recording source.\"}");
+            } else if (!g_engine.running.load()) {
+                emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"Start audio passthrough before recording (recording taps the native engine signal).\"}");
+            } else {
+                int sr = (int)jsonGetNumber(line, "sampleRate", 0);
+                int ch = (int)jsonGetNumber(line, "channels", 0);
+                int bd = (int)jsonGetNumber(line, "bitDepth", 16);
+                if (sr <= 0) sr = g_engine.activeSampleRate.load();
+                if (ch <= 0) ch = g_engine.activeChannels.load();
+                if (sr <= 0) sr = 48000;
+                if (ch <= 0) ch = 2;
+                std::string err;
+                if (!startRecordingInternal(path, source, sr, ch, bd, err)) {
+                    emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"" + jsonEscape(err) + "\"}");
+                } else {
+                    emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Recording started.\",\"source\":\"" + jsonEscape(source) + "\",\"sampleRate\":" + std::to_string(sr) + ",\"channels\":" + std::to_string(ch) + ",\"bitDepth\":" + std::to_string(bd) + "}");
+                }
+            }
+        } else if (cmd == "recordPause") {
+            if (!g_engine.recording.active.load()) emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"No active recording.\"}");
+            else { g_engine.recording.paused.store(true); emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Recording paused.\"}"); }
+        } else if (cmd == "recordResume") {
+            if (!g_engine.recording.active.load()) emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"No active recording.\"}");
+            else { g_engine.recording.paused.store(false); emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Recording resumed.\"}"); }
+        } else if (cmd == "recordStop") {
+            if (!g_engine.recording.active.load() && !g_engine.recording.writerRunning.load()) {
+                emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":false,\"error\":\"No active recording.\"}");
+            } else {
+                stopRecordingInternal(true);
+                emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Recording stopped.\",\"framesWritten\":" + std::to_string((unsigned long long)g_engine.recording.framesWritten.load()) + ",\"framesDropped\":" + std::to_string((unsigned long long)g_engine.recording.framesDropped.load()) + "}");
+            }
+        } else if (cmd == "recordStatus") {
+            std::string src; std::string lastErr;
+            { std::lock_guard<std::mutex> lk(g_engine.recording.mu); src = g_engine.recording.source; lastErr = g_engine.recording.lastError; }
+            emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"active\":" + (g_engine.recording.active.load()?"true":"false") + ",\"paused\":" + (g_engine.recording.paused.load()?"true":"false") + ",\"framesWritten\":" + std::to_string((unsigned long long)g_engine.recording.framesWritten.load()) + ",\"framesDropped\":" + std::to_string((unsigned long long)g_engine.recording.framesDropped.load()) + ",\"source\":\"" + jsonEscape(src) + "\",\"sampleRate\":" + std::to_string(g_engine.recording.sampleRate) + ",\"channels\":" + std::to_string(g_engine.recording.channels) + ",\"bitDepth\":" + std::to_string(g_engine.recording.bitDepth) + ",\"lastError\":\"" + jsonEscape(lastErr) + "\"}");
         } else if (cmd == "stop") {
+            stopRecordingInternal(true);
             g_engine.stop();
             emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Audio processing stopped.\"}");
         } else if (cmd == "quit") {
+            stopRecordingInternal(true);
             g_engine.stop();
             emit(std::string("{\"type\":\"response\",\"id\":\"") + jsonEscape(id) + "\",\"ok\":true,\"message\":\"Exiting.\"}");
             break;

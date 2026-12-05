@@ -84,6 +84,15 @@ const amarSoundApi = {
   profilesExport: (id: string) => ipcRenderer.invoke('profiles:export', id),
   profilesImport: () => ipcRenderer.invoke('profiles:import'),
   profilesResetDefaults: () => ipcRenderer.invoke('profiles:resetDefaults'),
+  recordPickPath: (suggestedName?: string) => ipcRenderer.invoke('record:pickPath', suggestedName),
+  recordStart: (payload: any) => ipcRenderer.invoke('record:start', payload),
+  recordPause: () => ipcRenderer.invoke('record:pause'),
+  recordResume: () => ipcRenderer.invoke('record:resume'),
+  recordStop: () => ipcRenderer.invoke('record:stop'),
+  recordStatus: () => ipcRenderer.invoke('record:status'),
+  recordHistoryList: () => ipcRenderer.invoke('record:historyList'),
+  recordHistoryOpenFolder: (filePath: string) => ipcRenderer.invoke('record:openFolder', filePath),
+  recordHistoryDeleteEntry: (id: string) => ipcRenderer.invoke('record:historyDelete', id),
 };
 
 contextBridge.exposeInMainWorld('amarSound', amarSoundApi);

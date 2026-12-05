@@ -410,6 +410,13 @@ function saveProfilesState(state: VoiceProfilesState) {
   fs.mkdirSync(path.dirname(profilesStorePath()), { recursive: true });
   fs.writeFileSync(profilesStorePath(), JSON.stringify(normalizeProfilesState(state), null, 2), 'utf-8');
 }
+
+// -------------------- Recording history --------------------
+type RecordingHistoryEntry = { id: string; path: string; fileName: string; source: string; createdAt: string; durationSec?: number; sizeBytes?: number; sampleRate?: number; channels?: number; bitDepth?: number };
+function recordingHistoryPath() { return path.join(app.getPath('userData'), 'recordings.json'); }
+function loadRecordingHistory(): RecordingHistoryEntry[] { try { const raw = fs.readFileSync(recordingHistoryPath(), 'utf-8'); const d = JSON.parse(raw); return Array.isArray(d) ? d : []; } catch { return []; } }
+function saveRecordingHistory(items: RecordingHistoryEntry[]) { fs.mkdirSync(path.dirname(recordingHistoryPath()), { recursive: true }); fs.writeFileSync(recordingHistoryPath(), JSON.stringify(items.slice(0,200), null, 2), 'utf-8'); }
+function addRecordingHistory(entry: RecordingHistoryEntry) { const items = loadRecordingHistory(); items.unshift(entry); saveRecordingHistory(items); }
 function registerIpcHandlers(): void {
   ipcMain.handle('app:getVersion', () => app.getVersion());
   ipcMain.handle('app:getPlatform', () => process.platform);
@@ -624,6 +631,81 @@ function registerIpcHandlers(): void {
   });
 
 
+
+  // ---- Recording ----
+  ipcMain.handle('record:pickPath', async (_evt, suggestedName?: unknown) => {
+    const name = typeof suggestedName === 'string' && suggestedName.trim() ? suggestedName.trim() : 'amarsound-recording.wav';
+    const res = await dialog.showSaveDialog({ defaultPath: name, filters: [{ name: 'WAV audio', extensions: ['wav'] }] });
+    if (res.canceled || !res.filePath) return { ok: true, canceled: true };
+    return { ok: true, path: res.filePath };
+  });
+  ipcMain.handle('record:start', async (_evt, payload: any) => {
+    const outPath = typeof payload?.path === 'string' ? payload.path : '';
+    const source = typeof payload?.source === 'string' ? payload.source : 'final_mix';
+    const bitDepth = typeof payload?.bitDepth === 'number' ? payload.bitDepth : 16;
+    if (!outPath) return { ok: false, error: 'Output path is required.' };
+    if (fs.existsSync(outPath)) {
+      // ask confirmation to overwrite
+      const ow = await dialog.showMessageBox({ type: 'warning', buttons: ['Overwrite', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Overwrite file?', message: 'The selected file already exists. Overwrite it?' });
+      if (ow.response !== 0) return { ok: false, error: 'Recording cancelled (file exists).' };
+    }
+    try {
+      await ensureEngine();
+      const resp = await sendEngineCommand({ cmd: 'recordStart', path: outPath, source, bitDepth }, 5000);
+      if (!resp?.ok) return { ok: false, error: resp?.error || 'Failed to start recording.' };
+      (global as any).__amarsoundRecording = { path: outPath, source, startedAt: Date.now(), sampleRate: resp.sampleRate, channels: resp.channels, bitDepth: resp.bitDepth };
+      return { ok: true, source: resp.source, sampleRate: resp.sampleRate, channels: resp.channels, bitDepth: resp.bitDepth };
+    } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+  ipcMain.handle('record:pause', async () => {
+    try { await ensureEngine(); const resp = await sendEngineCommand({ cmd: 'recordPause' }, 3000); return { ok: !!resp?.ok, error: resp?.error }; } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+  ipcMain.handle('record:resume', async () => {
+    try { await ensureEngine(); const resp = await sendEngineCommand({ cmd: 'recordResume' }, 3000); return { ok: !!resp?.ok, error: resp?.error }; } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+  ipcMain.handle('record:stop', async () => {
+    try {
+      await ensureEngine();
+      const resp = await sendEngineCommand({ cmd: 'recordStop' }, 10000);
+      if (!resp?.ok) return { ok: false, error: resp?.error || 'Failed to stop recording.' };
+      const meta = (global as any).__amarsoundRecording || {};
+      (global as any).__amarsoundRecording = null;
+      let sizeBytes: number | undefined;
+      try { if (meta.path && fs.existsSync(meta.path)) sizeBytes = fs.statSync(meta.path).size; } catch {}
+      const framesWritten = typeof resp.framesWritten === 'number' ? resp.framesWritten : 0;
+      const sr = meta.sampleRate || 48000;
+      const durationSec = sr > 0 ? framesWritten / sr : undefined;
+      const entry = { id: 'rec_' + Date.now(), path: meta.path || '', fileName: meta.path ? path.basename(meta.path) : 'recording.wav', source: meta.source || 'final_mix', createdAt: new Date().toISOString(), durationSec, sizeBytes, sampleRate: meta.sampleRate, channels: meta.channels, bitDepth: meta.bitDepth };
+      if (entry.path) addRecordingHistory(entry);
+      return { ok: true, framesWritten, framesDropped: resp.framesDropped, entry };
+    } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+  ipcMain.handle('record:status', async () => {
+    try {
+      if (!engineProc || !engineReady) return { ok: true, status: { active: false, paused: false, elapsedSec: 0 } };
+      const resp = await sendEngineCommand({ cmd: 'recordStatus' }, 3000);
+      if (!resp?.ok) return { ok: false, error: resp?.error || 'Failed to get recording status.' };
+      const meta = (global as any).__amarsoundRecording || {};
+      const sr = resp.sampleRate || meta.sampleRate || 48000;
+      const frames = typeof resp.framesWritten === 'number' ? resp.framesWritten : 0;
+      return { ok: true, status: { active: !!resp.active, paused: !!resp.paused, framesWritten: frames, framesDropped: resp.framesDropped, source: resp.source, sampleRate: resp.sampleRate, channels: resp.channels, bitDepth: resp.bitDepth, lastError: resp.lastError, elapsedSec: sr > 0 ? frames / sr : 0, path: meta.path } };
+    } catch (err) { return { ok: false, error: err instanceof Error ? err.message : String(err) }; }
+  });
+  ipcMain.handle('record:historyList', async () => loadRecordingHistory());
+  ipcMain.handle('record:openFolder', async (_evt, filePath: unknown) => {
+    const pth = typeof filePath === 'string' ? filePath : '';
+    if (!pth) return { ok: false, error: 'No path provided.' };
+    if (fs.existsSync(pth)) { shell.showItemInFolder(pth); return { ok: true }; }
+    const dir = path.dirname(pth);
+    if (fs.existsSync(dir)) { await shell.openPath(dir); return { ok: true }; }
+    return { ok: false, error: 'File/folder not found.' };
+  });
+  ipcMain.handle('record:historyDelete', async (_evt, id: unknown) => {
+    const rid = typeof id === 'string' ? id : '';
+    const items = loadRecordingHistory().filter(x => x.id !== rid);
+    saveRecordingHistory(items);
+    return { ok: true };
+  });
   // ---- Voice profiles ----
   ipcMain.handle('profiles:list', async () => loadProfilesState());
   ipcMain.handle('profiles:save', async (_evt, payload: any) => {

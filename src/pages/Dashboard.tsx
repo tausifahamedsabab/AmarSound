@@ -1,4 +1,7 @@
 import { ArrowRight, Mic, Volume2, Waves, Bot, Music2, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { recordHistoryDeleteEntry, recordHistoryList, recordHistoryOpenFolder, recordPause, recordPickPath, recordResume, recordStart, recordStatus, recordStop } from '@/services/audioService';
+import type { RecordingHistoryEntry, RecordingStatus } from '@/types';
 import BlurText from '@/components/BlurText';
 import SpotlightCard from '@/components/SpotlightCard';
 import { useAppInfo } from '@/hooks/useAppInfo';
@@ -14,6 +17,43 @@ type DashboardProps = {
 export function Dashboard({ onNavigate }: DashboardProps) {
   const animateHeroHeadline = !hasPlayedHeroHeadline;
   const { engineStatus } = useAppInfo();
+  const [recStatus, setRecStatus] = useState<RecordingStatus>({ active: false, paused: false });
+  const [recSource, setRecSource] = useState('final_mix');
+  const [recBitDepth, setRecBitDepth] = useState(16);
+  const [recPath, setRecPath] = useState('');
+  const [recError, setRecError] = useState<string | null>(null);
+  const [recBusy, setRecBusy] = useState(false);
+  const [history, setHistory] = useState<RecordingHistoryEntry[]>([]);
+
+  const refreshHistory = async () => { setHistory(await recordHistoryList()); };
+  useEffect(() => { void refreshHistory(); }, []);
+  useEffect(() => {
+    let mounted = true;
+    const tick = async () => {
+      const r = await recordStatus();
+      if (!mounted) return;
+      if (r.ok && r.status) setRecStatus(r.status);
+    };
+    void tick();
+    const t = window.setInterval(tick, 1000);
+    return () => { mounted = false; window.clearInterval(t); };
+  }, []);
+
+  const onPickRecPath = async () => { const r = await recordPickPath('amarsound-recording.wav'); if (r.ok && r.path) setRecPath(r.path); };
+  const onStartRec = async () => {
+    setRecError(null);
+    if (!recPath) { setRecError('Choose an output WAV file first.'); return; }
+    if (recStatus.active) { setRecError('A recording is already active.'); return; }
+    setRecBusy(true);
+    const r = await recordStart({ path: recPath, source: recSource, bitDepth: recBitDepth });
+    setRecBusy(false);
+    if (!r.ok) { setRecError(r.error || 'Failed to start recording.'); return; }
+    setRecStatus({ active: true, paused: false, source: recSource, sampleRate: r.sampleRate, channels: r.channels, bitDepth: r.bitDepth, path: recPath, elapsedSec: 0 });
+  };
+  const onPauseRec = async () => { setRecBusy(true); const r = await recordPause(); setRecBusy(false); if (!r.ok) setRecError(r.error || 'Pause failed.'); };
+  const onResumeRec = async () => { setRecBusy(true); const r = await recordResume(); setRecBusy(false); if (!r.ok) setRecError(r.error || 'Resume failed.'); };
+  const onStopRec = async () => { setRecBusy(true); const r = await recordStop(); setRecBusy(false); if (!r.ok) { setRecError(r.error || 'Stop failed.'); return; } setRecStatus({ active: false, paused: false }); await refreshHistory(); };
+  const fmtDur = (sec?: number) => { if (typeof sec !== 'number' || !isFinite(sec)) return '--:--'; const s = Math.max(0, Math.floor(sec)); const m = Math.floor(s/60); const rs = s%60; return String(m).padStart(2,'0') + ':' + String(rs).padStart(2,'0'); };
 
   return (
     <div className="page-stack">
@@ -42,7 +82,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
           <p className="hero-text">
             This is the AmarSound desktop foundation. The interface is ready for the next milestones:
             device detection, DSP voice effects, soundboard playback, and optional AI voice features.
-            Nothing here is pretending to process audio yet.
+            Some features are still in progress; unsupported features are labeled clearly.
           </p>
           <div className="hero-actions">
             <button className="btn-primary" onClick={() => onNavigate('voice-effects')}>
@@ -194,6 +234,60 @@ export function Dashboard({ onNavigate }: DashboardProps) {
             <li><span className="bullet" />No developer-machine-specific paths or assumptions.</li>
             <li><span className="bullet" />Virtual microphone and AI real-time conversion are future milestones.</li>
           </ul>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-header-row">
+          <div>
+            <h3 className="card-title">Recording (native engine)</h3>
+            <p className="card-subtitle">Record real processed audio from the native engine (WAV). Start audio passthrough first.</p>
+          </div>
+        </div>
+        {recError && <div className="notice warning" style={{ marginBottom: 12 }}><span>{recError}</span></div>}
+        <div className="detail-list" style={{ marginBottom: 12 }}>
+          <div className="detail-row"><span className="muted">Source</span><span>
+            <select value={recSource} onChange={(e) => setRecSource(e.target.value)} disabled={recStatus.active || recBusy}>
+              <option value="final_mix">Final mixed output (mic + soundboard)</option>
+              <option value="mic_processed">Processed microphone (DSP, no soundboard)</option>
+              <option value="mic_raw">Original microphone input (raw)</option>
+              <option value="soundboard">Soundboard only</option>
+            </select>
+          </span></div>
+          <div className="detail-row"><span className="muted">WAV bit depth</span><span>
+            <select value={recBitDepth} onChange={(e) => setRecBitDepth(Number(e.target.value))} disabled={recStatus.active || recBusy}>
+              <option value={16}>16-bit PCM</option>
+              <option value={32}>32-bit float</option>
+            </select>
+          </span></div>
+          <div className="detail-row"><span className="muted">Output file</span><span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span style={{ maxWidth: 420, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{recPath || 'No file selected'}</span><button className="secondary-button" onClick={() => void onPickRecPath()} disabled={recStatus.active || recBusy}>Choose file</button></span></div>
+          <div className="detail-row"><span className="muted">Status</span><span>{recStatus.active ? (recStatus.paused ? 'Paused' : 'Recording') : 'Idle'}{recStatus.active ? ' • ' + fmtDur(recStatus.elapsedSec) : ''}{typeof recStatus.framesDropped === 'number' && recStatus.framesDropped > 0 ? ' • dropped frames: ' + recStatus.framesDropped : ''}</span></div>
+          <div className="detail-row"><span className="muted">Format (actual)</span><span>{recStatus.sampleRate ? (recStatus.sampleRate + ' Hz, ' + (recStatus.channels || 2) + ' ch, ' + (recStatus.bitDepth || 16) + '-bit') : 'Uses engine format when started'}</span></div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+          <button className="secondary-button" onClick={() => void onStartRec()} disabled={recBusy || recStatus.active || !engineStatus.running}>Start</button>
+          <button className="secondary-button" onClick={() => void onPauseRec()} disabled={recBusy || !recStatus.active || recStatus.paused}>Pause</button>
+          <button className="secondary-button" onClick={() => void onResumeRec()} disabled={recBusy || !recStatus.active || !recStatus.paused}>Resume</button>
+          <button className="secondary-button" onClick={() => void onStopRec()} disabled={recBusy || !recStatus.active}>Stop</button>
+          <button className="secondary-button" onClick={() => void refreshHistory()} disabled={recBusy}>Refresh history</button>
+        </div>
+        <p className="muted small" style={{ marginBottom: 12 }}>Recording is done in the native engine (no browser audio capture). Live AI-converted source is not available (AI real-time not implemented). MP3 export is not supported.</p>
+
+        <div className="detail-list">
+          {history.length === 0 && <div className="muted small">No recordings yet.</div>}
+          {history.map((h) => (
+            <div key={h.id} className="detail-row" style={{ alignItems: 'flex-start' }}>
+              <span style={{ minWidth: 220 }}>
+                <strong className="text-soft">{h.fileName}</strong>
+                <div className="muted small">{new Date(h.createdAt).toLocaleString()} • {h.source}</div>
+              </span>
+              <span style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span className="muted small">{fmtDur(h.durationSec)} • {typeof h.sizeBytes === 'number' ? Math.round(h.sizeBytes/1024) + ' KB' : 'size ?'}</span>
+                <button className="secondary-button" onClick={() => void recordHistoryOpenFolder(h.path)}>Open location</button>
+                <button className="secondary-button" onClick={async () => { await recordHistoryDeleteEntry(h.id); await refreshHistory(); }}>Remove from list</button>
+              </span>
+            </div>
+          ))}
         </div>
       </section>
     </div>
