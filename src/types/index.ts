@@ -253,4 +253,7 @@ export interface AmarSoundApi {
   audioExportDiagnostics: () => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
   audioGetPrefs: () => Promise<any>;
   audioSavePrefs: (prefs: any) => Promise<{ ok: boolean; error?: string }>;
+  appExportBackup: () => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
+  appImportBackup: () => Promise<{ ok: boolean; restored?: string[]; canceled?: boolean; error?: string }>;
+  appSaveFeedback: (payload: { text: string; includeDiagnostics?: boolean }) => Promise<{ ok: boolean; path?: string; canceled?: boolean; error?: string }>;
 }

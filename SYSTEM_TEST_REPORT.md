@@ -129,3 +129,23 @@ Secrets / machine-specific paths:
 ## Final status
 
 Stabilization audit completed with honest limits. Builds/tests that exist pass; physical audio and 30-minute stability tests were not run and are not claimed.
+
+## Beta readiness additions (this milestone)
+
+- Added first-run setup card in Dashboard (device/setup guidance + default passthrough test button; no fake test result).
+- Added local settings backup/restore (JSON) for audio settings, voice profiles, soundboard metadata, recording history, AI model references.
+- Added local feedback report save (JSON, no automatic upload) and diagnostics copy/export.
+- Added beta docs: BETA_TESTING_GUIDE.md, RELEASE_NOTES.md; README updated.
+
+Validation (real):
+- npm run typecheck PASS
+- npm run test PASS (typecheck + dsp_test)
+- npm run build PASS
+- Installer build: NOT rerun in this turn (previously built artifacts exist in release/; clean-machine install not verified)
+
+Remaining blockers/limits unchanged:
+- Live AI voice conversion not implemented.
+- Real offline AI model conversion not verified.
+- No custom virtual mic driver.
+- Exclusive mode / callback timing instrumentation not implemented.
+- Physical audio matrix and 30-minute stability not run.

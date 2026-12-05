@@ -448,6 +448,72 @@ function registerIpcHandlers(): void {
   ipcMain.handle('app:getVersion', () => app.getVersion());
   ipcMain.handle('app:getPlatform', () => process.platform);
 
+  ipcMain.handle('app:exportBackup', async () => {
+    const res = await dialog.showSaveDialog({ defaultPath: 'amarsound-backup.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (res.canceled || !res.filePath) return { ok: true, canceled: true };
+    const readJson = (name: string) => { try { return JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), name), 'utf-8')); } catch { return null; } };
+    const backup = {
+      format: 'amarsound-backup',
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      appVersion: app.getVersion(),
+      data: {
+        audioSettings: readJson('audio-settings.json'),
+        voiceProfiles: readJson('voice-profiles.json'),
+        soundboard: readJson('soundboard.json'),
+        recordings: readJson('recordings.json'),
+        aiModels: readJson('ai-models.json'),
+      }
+    };
+    fs.writeFileSync(res.filePath, JSON.stringify(backup, null, 2), 'utf-8');
+    return { ok: true, path: res.filePath };
+  });
+
+  ipcMain.handle('app:importBackup', async () => {
+    const res = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (res.canceled || !res.filePaths[0]) return { ok: true, canceled: true };
+    let raw: any;
+    try { raw = JSON.parse(fs.readFileSync(res.filePaths[0], 'utf-8')); } catch { return { ok: false, error: 'Invalid backup JSON file.' }; }
+    if (!raw || raw.format !== 'amarsound-backup' || typeof raw.data !== 'object') return { ok: false, error: 'Invalid backup format.' };
+    const userData = app.getPath('userData');
+    fs.mkdirSync(userData, { recursive: true });
+    const writeIf = (name: string, value: any) => {
+      if (value === null || value === undefined) return;
+      const target = path.join(userData, name);
+      if (fs.existsSync(target)) {
+        const bak = target + '.bak-' + Date.now();
+        fs.copyFileSync(target, bak);
+      }
+      fs.writeFileSync(target, JSON.stringify(value, null, 2), 'utf-8');
+    };
+    writeIf('audio-settings.json', raw.data.audioSettings);
+    writeIf('voice-profiles.json', raw.data.voiceProfiles);
+    writeIf('soundboard.json', raw.data.soundboard);
+    writeIf('recordings.json', raw.data.recordings);
+    writeIf('ai-models.json', raw.data.aiModels);
+    return { ok: true, restored: Object.keys(raw.data).filter(k => raw.data[k] != null) };
+  });
+
+  ipcMain.handle('app:saveFeedback', async (_evt, payload: any) => {
+    const text = typeof payload?.text === 'string' ? payload.text : '';
+    const includeDiagnostics = !!payload?.includeDiagnostics;
+    const diag = includeDiagnostics ? await getAudioEngineStatusForDiag() : null;
+    const report = {
+      createdAt: new Date().toISOString(),
+      appVersion: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      feedback: text.slice(0, 5000),
+      diagnostics: diag,
+      note: 'Local feedback report. Not uploaded automatically.'
+    };
+    const res = await dialog.showSaveDialog({ defaultPath: 'amarsound-feedback.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+    if (res.canceled || !res.filePath) return { ok: true, canceled: true };
+    fs.writeFileSync(res.filePath, JSON.stringify(report, null, 2), 'utf-8');
+    return { ok: true, path: res.filePath };
+  });
+
+
   ipcMain.handle('audio:getPrefs', async () => {
     try { return JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'audio-settings.json'), 'utf-8')); } catch { return {}; }
   });

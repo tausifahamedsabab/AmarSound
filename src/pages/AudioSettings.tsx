@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Mic, Play, RefreshCw, Settings2, Square, Volume2 } from 'lucide-react';
-import { audioExportDiagnostics, audioGetPrefs, audioRestartEngine, audioSavePrefs, getAudioEngineStatus, listAudioDevices, startAudioPassthrough, stopAudioPassthrough } from '@/services/audioService';
+import { appExportBackup, appImportBackup, appSaveFeedback, audioExportDiagnostics, audioGetPrefs, audioRestartEngine, audioSavePrefs, getAudioEngineStatus, listAudioDevices, startAudioPassthrough, stopAudioPassthrough } from '@/services/audioService';
 import type { AudioDevice, AudioEngineStatus } from '@/types';
 
 // WASAPI shared mode: sample rate/buffer are engine/device-managed in this milestone.
@@ -33,6 +33,8 @@ export function AudioSettings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const [feedbackText, setFeedbackText] = useState('');
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
 
   const hasDevices = inputs.length > 0 && outputs.length > 0;
 
@@ -119,6 +121,15 @@ export function AudioSettings() {
   async function handleExportDiagnostics() {
     const r = await audioExportDiagnostics();
     if (!r.ok) setError(r.error || 'Failed to export diagnostics.');
+    else if (!r.canceled) setActionMsg('Diagnostics exported: ' + (r.path || ''));
+  }
+
+  async function handleBackup() { const r = await appExportBackup(); if (!r.ok) setError(r.error || 'Backup failed.'); else if (!r.canceled) setActionMsg('Backup exported: ' + (r.path || '')); }
+  async function handleRestore() { const r = await appImportBackup(); if (!r.ok) setError(r.error || 'Restore failed.'); else if (!r.canceled) setActionMsg('Backup restored (' + (r.restored || []).join(', ') + '). Restart app to fully apply.'); }
+  async function handleSaveFeedback() { const r = await appSaveFeedback({ text: feedbackText, includeDiagnostics: true }); if (!r.ok) setError(r.error || 'Failed to save feedback.'); else if (!r.canceled) { setActionMsg('Feedback report saved locally: ' + (r.path || '')); setFeedbackText(''); } }
+  async function handleCopyDiagnostics() {
+    try { const d = await (window as any).amarSound?.audioGetDiagnostics?.(); await navigator.clipboard.writeText(JSON.stringify(d, null, 2)); setActionMsg('Diagnostics copied to clipboard.'); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Failed to copy diagnostics.'); }
   }
 
   async function handleStartStop() {
@@ -412,6 +423,30 @@ export function AudioSettings() {
         <p className="muted small">
           Sample rate/buffer/mode are currently engine/device-managed (WASAPI shared mode). Unsupported/exclusive configuration UI is not exposed as applied in this milestone. If formats differ, set devices to the same default format in Windows Sound settings.
         </p>
+      </section>
+
+      <section className="card">
+        <div className="card-header-row">
+          <div>
+            <h3 className="card-title">Backup, diagnostics & beta feedback</h3>
+            <p className="card-subtitle">Local-only tools (no automatic uploads)</p>
+          </div>
+        </div>
+        {actionMsg && <div className="notice info" style={{ marginBottom: 12 }}><span>{actionMsg}</span></div>}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+          <button className="secondary-button" onClick={() => void handleBackup()} disabled={busy}>Export settings backup</button>
+          <button className="secondary-button" onClick={() => void handleRestore()} disabled={busy}>Restore backup</button>
+          <button className="secondary-button" onClick={() => void handleCopyDiagnostics()} disabled={busy}>Copy diagnostics</button>
+        </div>
+        <p className="muted small" style={{ marginBottom: 12 }}>Backup includes settings/profiles/soundboard metadata/recording history/AI model references (JSON). It does not delete or copy original audio/model files.</p>
+        <div className="field">
+          <label className="field-label" htmlFor="feedback-text">Beta feedback (saved locally)</label>
+          <textarea id="feedback-text" className="select" style={{ minHeight: 90 }} value={feedbackText} onChange={(e) => setFeedbackText(e.target.value)} placeholder="Describe issue or feedback..." />
+          <p className="muted small">Saving creates a local JSON report. Nothing is uploaded automatically.</p>
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button className="secondary-button" onClick={() => void handleSaveFeedback()} disabled={busy || !feedbackText.trim()}>Save feedback report</button>
+        </div>
       </section>
     </div>
   );

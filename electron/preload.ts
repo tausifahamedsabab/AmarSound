@@ -98,6 +98,9 @@ const amarSoundApi = {
   audioExportDiagnostics: () => ipcRenderer.invoke('audio:exportDiagnostics'),
   audioGetPrefs: () => ipcRenderer.invoke('audio:getPrefs'),
   audioSavePrefs: (prefs: any) => ipcRenderer.invoke('audio:savePrefs', prefs),
+  appExportBackup: () => ipcRenderer.invoke('app:exportBackup'),
+  appImportBackup: () => ipcRenderer.invoke('app:importBackup'),
+  appSaveFeedback: (payload: any) => ipcRenderer.invoke('app:saveFeedback', payload),
 };
 
 contextBridge.exposeInMainWorld('amarSound', amarSoundApi);

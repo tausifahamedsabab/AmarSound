@@ -101,3 +101,11 @@ esources/audio/engine/bin/amarsound-audio-engine.exe).
 ## License
 
 A license has not been chosen yet. Add one before distributing source code or binaries.
+
+## Beta Candidate Notes
+
+- Windows x64 beta candidate artifacts (local build): `release/AmarSound-Setup-0.1.0-win-x64.exe` and `release/AmarSound-0.1.0-win-x64-portable.exe`.
+- First-run setup card guides device selection and passthrough test.
+- Settings backup/restore and local diagnostics/feedback export are available.
+- No automatic uploads, no bundled AI models, no code signing claim.
+- Known limitations: live AI mic conversion not implemented; offline AI real-model conversion not verified on this machine; no custom virtual mic driver; clean-machine/physical audio matrix not fully tested.

@@ -97,6 +97,10 @@ export async function audioExportDiagnostics() { if (!window.amarSound) return {
 export async function audioGetPrefs() { if (!window.amarSound) return {}; return window.amarSound.audioGetPrefs(); }
 export async function audioSavePrefs(prefs: any) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.audioSavePrefs(prefs); }
 
+export async function appExportBackup() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.appExportBackup(); }
+export async function appImportBackup() { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.appImportBackup(); }
+export async function appSaveFeedback(payload: { text: string; includeDiagnostics?: boolean }) { if (!window.amarSound) return { ok: false, error: 'Desktop bridge not available.' }; return window.amarSound.appSaveFeedback(payload); }
+
 export async function getAppVersion(): Promise<string> {
   if (!window.amarSound) return 'dev (browser preview)';
   return window.amarSound.getAppVersion();

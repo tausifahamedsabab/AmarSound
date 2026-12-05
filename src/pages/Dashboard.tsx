@@ -24,6 +24,9 @@ export function Dashboard({ onNavigate }: DashboardProps) {
   const [recError, setRecError] = useState<string | null>(null);
   const [recBusy, setRecBusy] = useState(false);
   const [history, setHistory] = useState<RecordingHistoryEntry[]>([]);
+  const [setupDone, setSetupDone] = useState<boolean>(() => localStorage.getItem('amarsound.setupDone') === '1');
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [setupMsg, setSetupMsg] = useState<string | null>(null);
 
   const refreshHistory = async () => { setHistory(await recordHistoryList()); };
   useEffect(() => { void refreshHistory(); }, []);
@@ -55,8 +58,48 @@ export function Dashboard({ onNavigate }: DashboardProps) {
   const onStopRec = async () => { setRecBusy(true); const r = await recordStop(); setRecBusy(false); if (!r.ok) { setRecError(r.error || 'Stop failed.'); return; } setRecStatus({ active: false, paused: false }); await refreshHistory(); };
   const fmtDur = (sec?: number) => { if (typeof sec !== 'number' || !isFinite(sec)) return '--:--'; const s = Math.max(0, Math.floor(sec)); const m = Math.floor(s/60); const rs = s%60; return String(m).padStart(2,'0') + ':' + String(rs).padStart(2,'0'); };
 
+  const onSetupTest = async () => {
+    setSetupBusy(true); setSetupMsg(null);
+    try {
+      const { startAudioPassthrough, stopAudioPassthrough, getAudioEngineStatus } = await import('@/services/audioService');
+      const st = await getAudioEngineStatus();
+      if (st.running) {
+        const r = await stopAudioPassthrough();
+        setSetupMsg(r.ok ? 'Test passthrough stopped.' : (r.error || 'Failed to stop test.'));
+      } else {
+        const r = await startAudioPassthrough('', ''); // system defaults
+        setSetupMsg(r.ok ? 'Test passthrough started using system default devices. If you hear feedback, stop immediately and use headphones.' : (r.error || 'Failed to start test.'));
+      }
+    } catch (e) { setSetupMsg(e instanceof Error ? e.message : 'Test failed.'); }
+    finally { setSetupBusy(false); }
+  };
+  const onSetupComplete = () => { localStorage.setItem('amarsound.setupDone', '1'); setSetupDone(true); };
+
   return (
     <div className="page-stack">
+      {!setupDone && (
+        <section className="card">
+          <div className="card-header-row">
+            <div>
+              <h3 className="card-title">First-run setup (beta)</h3>
+              <p className="card-subtitle">Quick checks before using AmarSound</p>
+            </div>
+          </div>
+          <ul className="principles-list">
+            <li><span className="bullet" />Select your microphone and output device in Audio Settings.</li>
+            <li><span className="bullet" />For virtual microphone routing, install a compatible virtual audio device (e.g. VB-Cable) manually, then select it as output.</li>
+            <li><span className="bullet" />Test passthrough with low volume/headphones. Stop immediately if you hear feedback.</li>
+            <li><span className="bullet" />Available now: device selection, DSP effects, soundboard, recording, profiles. Not implemented/verified: live AI conversion, custom virtual mic driver.</li>
+          </ul>
+          {setupMsg && <div className="notice info" style={{ marginTop: 10 }}><span>{setupMsg}</span></div>}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+            <button className="secondary-button" onClick={() => onNavigate('audio-settings')}>Open Audio Settings</button>
+            <button className="secondary-button" onClick={() => void onSetupTest()} disabled={setupBusy}>{engineStatus.running ? 'Stop test passthrough' : 'Test passthrough (default devices)'}</button>
+            <button className="secondary-button" onClick={onSetupComplete}>Mark setup complete</button>
+          </div>
+        </section>
+      )}
+
       <section className="hero-card">
         <div className="hero-copy">
           <p className="eyebrow">Welcome to AmarSound</p>
